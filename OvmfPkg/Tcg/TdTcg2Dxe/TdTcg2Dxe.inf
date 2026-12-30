@@ -31,7 +31,6 @@
   MdeModulePkg/MdeModulePkg.dec
   SecurityPkg/SecurityPkg.dec
   CryptoPkg/CryptoPkg.dec
-  UefiCpuPkg/UefiCpuPkg.dec
 
 [LibraryClasses]
   MemoryAllocationLib
@@ -51,6 +50,7 @@
   TpmMeasurementLib
   TdxLib
   TdxMeasurementLib
+  Tpm2HelpLib
 
 [Guids]
   ## SOMETIMES_CONSUMES     ## Variable:L"SecureBoot"

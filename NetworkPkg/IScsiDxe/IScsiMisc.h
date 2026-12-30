@@ -7,8 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _ISCSI_MISC_H_
-#define _ISCSI_MISC_H_
+#pragma once
 
 typedef struct _ISCSI_DRIVER_DATA ISCSI_DRIVER_DATA;
 
@@ -251,6 +250,7 @@ IScsiRemoveNic (
   @param[in]  AttemptNum          The number of Attempts will be created.
 
   @retval EFI_SUCCESS             The Attempts have been created successfully.
+  @retval EFI_INVALID_PARAMETER   AttemptNum exceeds the UINT8 storage limit.
   @retval Others                  Failed to create the Attempt.
 
 **/
@@ -367,7 +367,7 @@ IScsiCleanDriverData (
   );
 
 /**
-  Check wheather the Controller handle is configured to use DHCP protocol.
+  Check whether the Controller handle is configured to use DHCP protocol.
 
   @param[in]  Controller           The handle of the controller.
   @param[in]  IpVersion            IP_VERSION_4 or IP_VERSION_6.
@@ -383,7 +383,7 @@ IScsiDhcpIsConfigured (
   );
 
 /**
-  Check wheather the Controller handle is configured to use DNS protocol.
+  Check whether the Controller handle is configured to use DNS protocol.
 
   @param[in]  Controller           The handle of the controller.
 
@@ -469,5 +469,3 @@ IScsiTestManagedDevice (
   IN  EFI_HANDLE  DriverBindingHandle,
   IN  EFI_GUID    *ProtocolGuid
   );
-
-#endif

@@ -86,13 +86,17 @@ UsbFreeInterface (
   @param  Device                The device has the interface descriptor.
   @param  IfDesc                The interface descriptor.
 
-  @return The created USB interface for the descriptor, or NULL.
+  @param  Result                The published interface on success.
+
+  @retval EFI_SUCCESS           The interface was published.
+  @retval Others                Allocation or protocol installation failed.
 
 **/
-USB_INTERFACE *
+EFI_STATUS
 UsbCreateInterface (
   IN USB_DEVICE          *Device,
-  IN USB_INTERFACE_DESC  *IfDesc
+  IN USB_INTERFACE_DESC  *IfDesc,
+  OUT USB_INTERFACE      **Result
   )
 {
   USB_DEVICE_PATH  UsbNode;
@@ -103,7 +107,7 @@ UsbCreateInterface (
   UsbIf = AllocateZeroPool (sizeof (USB_INTERFACE));
 
   if (UsbIf == NULL) {
-    return NULL;
+    return EFI_OUT_OF_RESOURCES;
   }
 
   UsbIf->Signature = USB_INTERFACE_SIGNATURE;
@@ -173,7 +177,8 @@ UsbCreateInterface (
     goto ON_ERROR;
   }
 
-  return UsbIf;
+  *Result = UsbIf;
+  return EFI_SUCCESS;
 
 ON_ERROR:
   if (UsbIf->DevicePath != NULL) {
@@ -181,7 +186,7 @@ ON_ERROR:
   }
 
   FreePool (UsbIf);
-  return NULL;
+  return Status;
 }
 
 /**
@@ -233,6 +238,9 @@ UsbCreateDevice (
   Device->ParentIf   = ParentIf;
   Device->ParentPort = ParentPort;
   Device->Tier       = (UINT8)(ParentIf->Device->Tier + 1);
+  Device->EnumScript = 0;
+  Device->IsSSDev    = FALSE;
+  Device->Connected  = TRUE;
   return Device;
 }
 
@@ -254,7 +262,13 @@ UsbConnectDriver (
   EFI_STATUS  Status;
   EFI_TPL     OldTpl;
 
-  Status = EFI_SUCCESS;
+  if (!UsbIf->Device->Connected || UsbIf->Device->ResetInProgress || UsbIf->Device->BindingInProgress) {
+    DEBUG ((DEBUG_INFO, "UsbConnectDriver: device offline or reset/binding active\n"));
+    return EFI_NOT_READY;
+  }
+
+  UsbIf->Device->BindingInProgress = TRUE;
+  Status                           = EFI_SUCCESS;
 
   //
   // Hub is maintained by the USB bus driver. Otherwise try to
@@ -279,18 +293,23 @@ UsbConnectDriver (
       OldTpl = UsbGetCurrentTpl ();
       DEBUG ((DEBUG_INFO, "UsbConnectDriver: TPL before connect is %d, %p\n", (UINT32)OldTpl, UsbIf->Handle));
 
-      gBS->RestoreTPL (TPL_CALLBACK);
+      if (OldTpl > TPL_CALLBACK) {
+        gBS->RestoreTPL (TPL_CALLBACK);
+      }
 
       Status           = gBS->ConnectController (UsbIf->Handle, NULL, NULL, TRUE);
       UsbIf->IsManaged = (BOOLEAN) !EFI_ERROR (Status);
 
       DEBUG ((DEBUG_INFO, "UsbConnectDriver: TPL after connect is %d\n", (UINT32)UsbGetCurrentTpl ()));
-      ASSERT (UsbGetCurrentTpl () == TPL_CALLBACK);
+      ASSERT (UsbGetCurrentTpl () == ((OldTpl > TPL_CALLBACK) ? TPL_CALLBACK : OldTpl));
 
-      gBS->RaiseTPL (OldTpl);
+      if (OldTpl > TPL_CALLBACK) {
+        gBS->RaiseTPL (OldTpl);
+      }
     }
   }
 
+  UsbIf->Device->BindingInProgress = FALSE;
   return Status;
 }
 
@@ -330,7 +349,7 @@ UsbSelectSetting (
     }
   }
 
-  if (Index == IfDesc->NumOfSetting) {
+  if ((Index == IfDesc->NumOfSetting) || (Setting == NULL)) {
     return EFI_NOT_FOUND;
   }
 
@@ -360,6 +379,7 @@ UsbSelectSetting (
 
   @param  Device                The device to select configuration.
   @param  ConfigValue           The index of the configuration ( != 0).
+  @param  ConnectDrivers        Whether to connect function drivers.
 
   @retval EFI_NOT_FOUND         There is no configuration with the index.
   @retval EFI_OUT_OF_RESOURCES  Failed to allocate resource.
@@ -369,7 +389,8 @@ UsbSelectSetting (
 EFI_STATUS
 UsbSelectConfig (
   IN USB_DEVICE  *Device,
-  IN UINT8       ConfigValue
+  IN UINT8       ConfigValue,
+  IN BOOLEAN     ConnectDrivers
   )
 {
   USB_DEVICE_DESC     *DevDesc;
@@ -393,8 +414,13 @@ UsbSelectConfig (
     }
   }
 
-  if (Index == DevDesc->Desc.NumConfigurations) {
+  if ((Index == DevDesc->Desc.NumConfigurations) || (ConfigDesc == NULL)) {
     return EFI_NOT_FOUND;
+  }
+
+  if (ConfigDesc->Desc.NumInterfaces > USB_MAX_INTERFACE) {
+    DEBUG ((DEBUG_ERROR, "UsbSelectConfig: too many interfaces\n"));
+    return EFI_UNSUPPORTED;
   }
 
   Device->ActiveConfig = ConfigDesc;
@@ -409,26 +435,53 @@ UsbSelectConfig (
   //
   // Create interfaces for each USB interface descriptor.
   //
-  for (Index = 0; Index < ConfigDesc->Desc.NumInterfaces; Index++) {
+  for (Index = 0; Index < Device->ActiveConfig->Desc.NumInterfaces; Index++) {
+    //
+    // A driver's Start() may reset the device and replace its descriptors.
+    //
+    ConfigDesc = Device->ActiveConfig;
+
     //
     // First select the default interface setting, and reset
     // the endpoint toggles to zero for its endpoints.
     //
     IfDesc = ConfigDesc->Interfaces[Index];
-    UsbSelectSetting (IfDesc, IfDesc->Settings[0]->Desc.AlternateSetting);
+
+    //
+    // Protect against hang. This is added to work around faulty device like Digidesign Mbox3 mini
+    //
+    if ((IfDesc == NULL) || (IfDesc->Settings[0] ==  NULL)) {
+      //
+      // If UsbCreateDesc() bailed on an interface or endpoint desc, don't try to
+      // configure that interface here.
+      //
+      DEBUG ((DEBUG_INFO, "UsbSelectConfig: Skipping uninitialized interface %d.\n", Index));
+      continue;
+    }
+
+    Status = UsbSelectSetting (IfDesc, IfDesc->Settings[IfDesc->ActiveIndex]->Desc.AlternateSetting);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "UsbSelectConfig: failed to select setting for interface %d - %r\n", Index, Status));
+      return Status;
+    }
 
     //
     // Create a USB_INTERFACE and install USB_IO and other protocols
     //
-    UsbIf = UsbCreateInterface (Device, ConfigDesc->Interfaces[Index]);
+    Status = UsbCreateInterface (Device, ConfigDesc->Interfaces[Index], &UsbIf);
 
-    if (UsbIf == NULL) {
+    if (EFI_ERROR (Status)) {
       Device->NumOfInterface = Index;
-      return EFI_OUT_OF_RESOURCES;
+      return Status;
     }
 
     ASSERT (Index < USB_MAX_INTERFACE);
     Device->Interfaces[Index] = UsbIf;
+    Device->NumOfInterface    = (UINT8)(Index + 1);
+
+    if (!ConnectDrivers) {
+      continue;
+    }
 
     //
     // Connect the device to drivers, if it failed, ignore
@@ -443,6 +496,11 @@ UsbSelectConfig (
         "UsbSelectConfig: failed to connect driver - %r, ignored\n",
         Status
         ));
+    }
+
+    if (!Device->Connected) {
+      DEBUG ((DEBUG_ERROR, "UsbSelectConfig: device went offline during driver binding\n"));
+      return EFI_DEVICE_ERROR;
     }
   }
 
@@ -472,7 +530,7 @@ UsbDisconnectDriver (
   Status = EFI_SUCCESS;
   if (UsbIf->IsHub) {
     Status = UsbIf->HubApi->Release (UsbIf);
-  } else if (UsbIf->IsManaged) {
+  } else {
     //
     // This function is called in both UsbIoControlTransfer and
     // the timer callback in hub enumeration. So, at least it is
@@ -483,17 +541,26 @@ UsbDisconnectDriver (
     OldTpl = UsbGetCurrentTpl ();
     DEBUG ((DEBUG_INFO, "UsbDisconnectDriver: old TPL is %d, %p\n", (UINT32)OldTpl, UsbIf->Handle));
 
-    gBS->RestoreTPL (TPL_CALLBACK);
+    if (OldTpl > TPL_CALLBACK) {
+      gBS->RestoreTPL (TPL_CALLBACK);
+    }
 
     Status = gBS->DisconnectController (UsbIf->Handle, NULL, NULL);
-    if (!EFI_ERROR (Status)) {
+    //
+    // EFI_NOT_FOUND means no driver was stopped. Treat it as success so an
+    // interface with no bound driver can still be removed during teardown.
+    //
+    if ((Status == EFI_NOT_FOUND) || !EFI_ERROR (Status)) {
       UsbIf->IsManaged = FALSE;
+      Status           = EFI_SUCCESS;
     }
 
     DEBUG ((DEBUG_INFO, "UsbDisconnectDriver: TPL after disconnect is %d, %d\n", (UINT32)UsbGetCurrentTpl (), Status));
-    ASSERT (UsbGetCurrentTpl () == TPL_CALLBACK);
+    ASSERT (UsbGetCurrentTpl () == ((OldTpl > TPL_CALLBACK) ? TPL_CALLBACK : OldTpl));
 
-    gBS->RaiseTPL (OldTpl);
+    if (OldTpl > TPL_CALLBACK) {
+      gBS->RaiseTPL (OldTpl);
+    }
   }
 
   return Status;
@@ -530,7 +597,7 @@ UsbRemoveConfig (
     Status = UsbDisconnectDriver (UsbIf);
     if (!EFI_ERROR (Status)) {
       Status = UsbFreeInterface (UsbIf);
-      if (EFI_ERROR (Status)) {
+      if (EFI_ERROR (Status) && Device->Connected && !Device->ResetInProgress) {
         UsbConnectDriver (UsbIf);
       }
     }
@@ -542,7 +609,11 @@ UsbRemoveConfig (
     }
   }
 
-  Device->ActiveConfig = NULL;
+  if (!EFI_ERROR (ReturnStatus)) {
+    Device->ActiveConfig   = NULL;
+    Device->NumOfInterface = 0;
+  }
+
   return ReturnStatus;
 }
 
@@ -565,6 +636,11 @@ UsbRemoveDevice (
   EFI_STATUS  ReturnStatus;
   UINTN       Index;
 
+  if (Device->ResetInProgress || Device->BindingInProgress) {
+    DEBUG ((DEBUG_INFO, "UsbRemoveDevice: reset or binding active\n"));
+    return EFI_NOT_READY;
+  }
+
   Bus = Device->Bus;
 
   //
@@ -577,6 +653,10 @@ UsbRemoveDevice (
 
     if ((Child == NULL) || (Child->ParentAddr != Device->Address)) {
       continue;
+    }
+
+    if (!Device->Connected) {
+      Child->Connected = FALSE;
     }
 
     Status = UsbRemoveDevice (Child);
@@ -673,6 +753,8 @@ UsbEnumerateNewDev (
   UINTN                Address;
   UINT8                Config;
   EFI_STATUS           Status;
+  EFI_STATUS           OriginalStatus;
+  UINT8                RetryCount;
 
   Parent  = HubIf->Device;
   Bus     = Parent->Bus;
@@ -706,6 +788,9 @@ UsbEnumerateNewDev (
     return EFI_OUT_OF_RESOURCES;
   }
 
+  RetryCount = 3;
+
+DeviceRetry:
   //
   // OK, now identify the device speed. After reset, hub
   // fully knows the actual device speed.
@@ -717,9 +802,28 @@ UsbEnumerateNewDev (
     goto ON_ERROR;
   }
 
+  //
+  // RetryCount is used to execute the different enum scripts.
+  // Current the diffrence is only for getting Configuration Descriptor.
+  // +--------------------+---+----------------------------------------------------+
+  // | UsbEnumScriptWin   | 3 | UsbGetOneConfig get the descriptor with 255 bytes  |
+  // +--------------------+---+----------------------------------------------------+
+  // | UsbEnumScriptLinux | 2 | UsbGetOneConfig get the descriptor with            |
+  // |                    |   | ConfigurationDescriptor Length.                    |
+  // +--------------------+---+----------------------------------------------------+
+  // | UsbEnumScriptRsrv  | 1 | UsbGetOneConfig get the descriptor with 8 bytes    |
+  // |                    |   | and then get the total length. (Same as Edk2 flow) |
+  // +--------------------+---+----------------------------------------------------+
+  // | UsbEnumScriptEdk2  | 0 | UsbGetOneConfig get the descriptor with 8 bytes    |
+  // |                    |   | and then get the total length.                     |
+  // +--------------------+--------------------------------------------------------+
+  //
+  Child->EnumScript = RetryCount;
+
   if (!USB_BIT_IS_SET (PortState.PortStatus, USB_PORT_STAT_CONNECTION)) {
     DEBUG ((DEBUG_ERROR, "UsbEnumerateNewDev: No device present at port %d\n", Port));
-    Status = EFI_NOT_FOUND;
+    Status     = EFI_NOT_FOUND;
+    RetryCount = 0;
     goto ON_ERROR;
   } else if (USB_BIT_IS_SET (PortState.PortStatus, USB_PORT_STAT_SUPER_SPEED)) {
     Child->Speed      = EFI_USB_SPEED_SUPER;
@@ -773,17 +877,23 @@ UsbEnumerateNewDev (
   // ADDRESS state. Address zero is reserved for root hub.
   //
   ASSERT (Bus->MaxDevices <= 256);
-  for (Address = 1; Address < Bus->MaxDevices; Address++) {
-    if (Bus->Devices[Address] == NULL) {
-      break;
+  if (Child->Address == 0) {
+    for (Address = 1; Address < Bus->MaxDevices; Address++) {
+      if (Bus->Devices[Address] == NULL) {
+        break;
+      }
     }
-  }
 
-  if (Address >= Bus->MaxDevices) {
-    DEBUG ((DEBUG_ERROR, "UsbEnumerateNewDev: address pool is full for port %d\n", Port));
+    if (Address >= Bus->MaxDevices) {
+      DEBUG ((DEBUG_ERROR, "UsbEnumerateNewDev: address pool is full for port %d\n", Port));
 
-    Status = EFI_ACCESS_DENIED;
-    goto ON_ERROR;
+      Status = EFI_ACCESS_DENIED;
+      goto ON_ERROR;
+    }
+  } else {
+    Address               = Child->Address;
+    Child->Address        = 0;
+    Bus->Devices[Address] = NULL;
   }
 
   Status                = UsbSetAddress (Child, (UINT8)Address);
@@ -823,6 +933,19 @@ UsbEnumerateNewDev (
     goto ON_ERROR;
   }
 
+  // Below code is ensuring the device can be executed with SS.
+  // Some device FW might execute with SS later but it would produce failure if the device is already enumerated with HS.
+  if (  (RetryCount > 0)
+     && (Bus->Usb2Hc != NULL)
+     && (Bus->Usb2Hc->MajorRevision >= 0x3)
+     && (Child->IsSSDev)
+     && (Child->Speed < EFI_USB_SPEED_SUPER)
+     && (Child->DevDesc != NULL)
+     && (Child->DevDesc->Desc.DeviceClass != USB_HUB_CLASS_CODE))
+  {
+    goto ON_ERROR;
+  }
+
   //
   // Select a default configuration: UEFI must set the configuration
   // before the driver can connect to the device.
@@ -840,7 +963,7 @@ UsbEnumerateNewDev (
   //
   // Host assigns and loads a device driver.
   //
-  Status = UsbSelectConfig (Child, Config);
+  Status = UsbSelectConfig (Child, Config, TRUE);
 
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "UsbEnumerateNewDev: failed to create interfaces - %r\n", Status));
@@ -859,6 +982,39 @@ UsbEnumerateNewDev (
 
 ON_ERROR:
   //
+  // Do the error handling with retry counter.
+  //
+  OriginalStatus = Status;
+  if ((Child != NULL) && (Child->NumOfInterface != 0)) {
+    //
+    // Installed interfaces still reference these descriptors.
+    //
+    return OriginalStatus;
+  }
+
+  Status = HubApi->GetPortStatus (HubIf, Port, &PortState);
+  if (EFI_ERROR (Status) || (!USB_BIT_IS_SET (PortState.PortStatus, USB_PORT_STAT_CONNECTION))) {
+    DEBUG ((DEBUG_ERROR, "Device is gone. Don't reset the port\n"));
+    Status = EFI_NOT_FOUND;
+  }
+
+  if (!EFI_ERROR (Status) && (RetryCount > 0)) {
+    RetryCount--;
+    DEBUG ((DEBUG_INFO, "Reset the port due to Error\n"));
+    if ((Child != NULL) && (Child->DevDesc != NULL)) {
+      UsbFreeDevDesc (Child->DevDesc);
+      Child->DevDesc = NULL;
+      Child->IsSSDev = FALSE;
+    }
+
+    Status = HubApi->ResetPort (HubIf, Port);
+    if (!EFI_ERROR (Status)) {
+      gBS->Stall (USB_WAIT_PORT_STABLE_STALL);
+      goto DeviceRetry;
+    }
+  }
+
+  //
   // If reach here, it means the enumeration process on a given port is interrupted due to error.
   // The s/w resources, including the assigned address(Address) and the allocated usb device data
   // structure(Bus->Devices[Address]), will NOT be freed here. These resources will be freed when
@@ -872,7 +1028,7 @@ ON_ERROR:
   //
   // EDKII UHCI/EHCI doesn't get impacted as it's make sense to reserve s/w resource till it gets unplugged.
   //
-  return Status;
+  return OriginalStatus;
 }
 
 /**
@@ -897,15 +1053,22 @@ UsbEnumeratePort (
   EFI_USB_PORT_STATUS  PortState;
   EFI_STATUS           Status;
 
+  EFI_STATUS  RemoveStatus;
+
   Child  = NULL;
   HubApi = HubIf->HubApi;
+
+  // Zero out PortState in case GetPortStatus does not set
+  // it and we continue on the EFI_DEVICE_ERROR path
+  PortState.PortStatus       = 0;
+  PortState.PortChangeStatus = 0;
 
   //
   // Host learns of the new device by polling the hub for port changes.
   //
   Status = HubApi->GetPortStatus (HubIf, Port, &PortState);
 
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) && (Status != EFI_DEVICE_ERROR)) {
     DEBUG ((DEBUG_ERROR, "UsbEnumeratePort: failed to get state of port %d\n", Port));
     return Status;
   }
@@ -978,8 +1141,16 @@ UsbEnumeratePort (
   Child = UsbFindChild (HubIf, Port);
 
   if (Child != NULL) {
+    if (!USB_BIT_IS_SET (PortState.PortStatus, USB_PORT_STAT_CONNECTION)) {
+      Child->Connected = FALSE;
+    }
+
     DEBUG ((DEBUG_INFO, "UsbEnumeratePort: device at port %d removed from root hub %p\n", Port, HubIf));
-    UsbRemoveDevice (Child);
+    RemoveStatus = UsbRemoveDevice (Child);
+    if (EFI_ERROR (RemoveStatus)) {
+      DEBUG ((DEBUG_ERROR, "UsbEnumeratePort: old device removal failed - %r\n", RemoveStatus));
+      return RemoveStatus;
+    }
   }
 
   if (USB_BIT_IS_SET (PortState.PortStatus, USB_PORT_STAT_CONNECTION)) {
@@ -987,7 +1158,9 @@ UsbEnumeratePort (
     // Now, new device connected, enumerate and configure the device
     //
     DEBUG ((DEBUG_INFO, "UsbEnumeratePort: new device connected at port %d\n", Port));
-    if (USB_BIT_IS_SET (PortState.PortChangeStatus, USB_PORT_STAT_C_RESET)) {
+    if (USB_BIT_IS_SET (PortState.PortChangeStatus, USB_PORT_STAT_C_RESET) &&
+        (Status != EFI_DEVICE_ERROR))
+    {
       Status = UsbEnumerateNewDev (HubIf, Port, FALSE);
     } else {
       Status = UsbEnumerateNewDev (HubIf, Port, TRUE);

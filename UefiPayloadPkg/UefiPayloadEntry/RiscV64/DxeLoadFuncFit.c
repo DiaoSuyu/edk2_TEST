@@ -1,8 +1,8 @@
 /** @file
-  x64-specifc functionality for DxeLoad.
+  RISC-V specific functionality for DxeLoad.
 
-Copyright (c) 2006 - 2020, Intel Corporation. All rights reserved.<BR>
-SPDX-License-Identifier: BSD-2-Clause-Patent
+  Copyright (C) 2023, Rivos Inc. All rights reserved.<BR>
+  SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
@@ -18,8 +18,25 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "UefiPayloadEntry.h"
 
 /**
+  Save the boot hart id and handoff FDT for the SEC HOB built before DXE.
+**/
+VOID
+RiscVRecordSecHandoff (
+  IN UINTN  BootHartId,
+  IN VOID   *FdtBase
+  );
+
+/**
+  Clear sstatus.SPP left set by kexec so EnableInterrupts() can set SIE.
+**/
+VOID
+RiscVClearSupervisorTrapShadow (
+  VOID
+  );
+
+/**
   Entry point to the C language phase of UEFI payload.
-  @param[in]   Param1, Hartid which is ignored
+  @param[in]   Param1, Hartid
   @param[in]   Param2, Device Tree
   @retval      It will not return if SUCCESS, and return error when passing bootloader parameter.
 **/
@@ -30,5 +47,7 @@ _ModuleEntryPoint (
   IN UINTN  Param2
   )
 {
+  RiscVClearSupervisorTrapShadow ();
+  RiscVRecordSecHandoff (Param1, (VOID *)Param2);
   return FitUplEntryPoint (Param2);
 }

@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_IP4_ICMP_H__
-#define __EFI_IP4_ICMP_H__
+#pragma once
 
 //
 // ICMP type definitions
@@ -78,7 +77,7 @@ extern EFI_IP4_ICMP_TYPE  mIp4SupportedIcmp[];
   then according to the message types, process it as query or
   error packet.
 
-  @param[in]  IpSb               The IP4 service that receivd the packet.
+  @param[in]  IpSb               The IP4 service that received the packet.
   @param[in]  Head               The IP4 head of the ICMP query packet.
   @param[in]  Packet             The content of the ICMP query with IP4 head
                                  removed.
@@ -94,5 +93,3 @@ Ip4IcmpHandle (
   IN IP4_HEAD     *Head,
   IN NET_BUF      *Packet
   );
-
-#endif

@@ -48,6 +48,7 @@
   Mem/Page.c
   Mem/MemData.c
   Mem/Imem.h
+  Mem/MemoryBin.c
   Mem/MemoryProfileRecord.c
   Mem/HeapGuard.c
   Mem/HeapGuard.h
@@ -97,6 +98,9 @@
   ImagePropertiesRecordLib
   OrderedCollectionLib
 
+[LibraryClasses.X64]
+  SafeIntLib
+
 [Guids]
   gEfiEventMemoryMapChangeGuid                  ## PRODUCES             ## Event
   gEfiEventVirtualAddressChangeGuid             ## CONSUMES             ## Event
@@ -125,6 +129,7 @@
   gEfiMemoryAttributesTableGuid                 ## SOMETIMES_PRODUCES   ## SystemTable
   gEfiEndOfDxeEventGroupGuid                    ## SOMETIMES_CONSUMES   ## Event
   gEfiHobMemoryAllocStackGuid                   ## SOMETIMES_CONSUMES   ## SystemTable
+  gNxCompatibilityModeActivatedEventGuid        ## SOMETIMES_PRODUCES   ## Event
 
 [Ppis]
   gEfiVectorHandoffInfoPpiGuid                  ## UNDEFINED # HOB
@@ -156,6 +161,7 @@
   gEfiHiiPackageListProtocolGuid                ## SOMETIMES_PRODUCES
   gEfiSmmBase2ProtocolGuid                      ## SOMETIMES_CONSUMES
   gEdkiiPeCoffImageEmulatorProtocolGuid         ## SOMETIMES_CONSUMES
+  gEfiMemoryAttributeProtocolGuid               ## CONSUMES
 
   # Arch Protocols
   gEfiBdsArchProtocolGuid                       ## CONSUMES
@@ -190,6 +196,7 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdCpuStackGuard                           ## CONSUMES
   gEfiMdeModulePkgTokenSpaceGuid.PcdFwVolDxeMaxEncapsulationDepth           ## CONSUMES
   gEfiMdeModulePkgTokenSpaceGuid.PcdImageLargeAddressLoad                   ## CONSUMES
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAllowNxCompatibilityMode                ## SOMETIMES_CONSUMES
 
 # [Hob]
 # RESOURCE_DESCRIPTOR   ## CONSUMES

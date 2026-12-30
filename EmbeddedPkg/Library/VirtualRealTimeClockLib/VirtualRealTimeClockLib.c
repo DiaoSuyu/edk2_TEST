@@ -28,6 +28,32 @@ STATIC CONST CHAR16  mTimeZoneVariableName[] = L"RtcTimeZone";
 STATIC CONST CHAR16  mDaylightVariableName[] = L"RtcDaylight";
 
 /**
+  Adjusts the given epoch time by the specified time zone offset.
+
+  @param  EpochSeconds  The epoch time in seconds.
+  @param  TimeZone      The time zone offset in minutes.
+
+  @return               The adjusted epoch time in seconds.
+**/
+static
+UINTN
+AdjustEpochForTimeZone (
+  IN UINTN  EpochSeconds,
+  IN INT16  TimeZone
+  )
+{
+  INT64  AdjustedEpochSeconds;
+
+  AdjustedEpochSeconds  = (INT64)EpochSeconds;
+  AdjustedEpochSeconds += (INT64)TimeZone * (INT64)SEC_PER_MIN;
+  if (AdjustedEpochSeconds < 0) {
+    AdjustedEpochSeconds = 0;
+  }
+
+  return (UINTN)AdjustedEpochSeconds;
+}
+
+/**
    Returns the current time and date information, and the time-keeping capabilities
    of the virtual RTC.
 
@@ -80,12 +106,7 @@ LibGetTime (
   if (EFI_ERROR (Status)) {
     ASSERT (Status != EFI_INVALID_PARAMETER);
     ASSERT (Status != EFI_BUFFER_TOO_SMALL);
-    //
-    // The following is intended to produce a compilation error on build
-    // environments where BUILD_EPOCH can not be set from inline shell.
-    // If you are attempting to use this library on such an environment, please
-    // contact the edk2 mailing list, so we can try to add support for it.
-    //
+
     EpochSeconds = BUILD_EPOCH;
     DEBUG ((
       DEBUG_INFO,
@@ -103,7 +124,7 @@ LibGetTime (
   }
 
   Counter       = GetPerformanceCounter ();
-  EpochSeconds += DivU64x64Remainder (Counter, Freq, &Remainder);
+  EpochSeconds += (UINTN)DivU64x64Remainder (Counter, Freq, &Remainder);
 
   // Get the current time zone information from non-volatile storage
   Size   = sizeof (TimeZone);
@@ -155,7 +176,7 @@ LibGetTime (
 
     // Adjust for the correct time zone
     if (Time->TimeZone != EFI_UNSPECIFIED_TIMEZONE) {
-      EpochSeconds += Time->TimeZone * SEC_PER_MIN;
+      EpochSeconds = AdjustEpochForTimeZone (EpochSeconds, Time->TimeZone);
     }
   }
 
@@ -255,10 +276,8 @@ LibSetTime (
   EpochSeconds = EfiTimeToEpoch (Time);
 
   // Adjust for the correct time zone, i.e. convert to UTC time zone
-  if (  (Time->TimeZone != EFI_UNSPECIFIED_TIMEZONE)
-     && (EpochSeconds > Time->TimeZone * SEC_PER_MIN))
-  {
-    EpochSeconds -= Time->TimeZone * SEC_PER_MIN;
+  if (Time->TimeZone != EFI_UNSPECIFIED_TIMEZONE) {
+    EpochSeconds = AdjustEpochForTimeZone (EpochSeconds, -Time->TimeZone);
   }
 
   // Adjust for the correct period
@@ -277,7 +296,7 @@ LibSetTime (
   if (Freq != 0) {
     Counter = GetPerformanceCounter ();
     if (EpochSeconds > DivU64x64Remainder (Counter, Freq, &Remainder)) {
-      EpochSeconds -= DivU64x64Remainder (Counter, Freq, &Remainder);
+      EpochSeconds -= (UINTN)DivU64x64Remainder (Counter, Freq, &Remainder);
     }
   }
 

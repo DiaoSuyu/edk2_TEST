@@ -24,6 +24,7 @@
 #include <Library/PcdLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugPrintErrorLevelLib.h>
+#include <Library/MemDebugLogLib.h>
 
 #include "Write.h"
 
@@ -93,17 +94,28 @@ DebugPrintMarker (
   IN  BASE_LIST    BaseListMarker
   )
 {
-  CHAR8  Buffer[MAX_DEBUG_MESSAGE_LENGTH];
+  CHAR8       Buffer[MAX_DEBUG_MESSAGE_LENGTH];
+  UINT32      SerialDebugLevel;
+  UINT32      DebugLevel;
+  EFI_STATUS  Status;
 
   //
   // If Format is NULL, then ASSERT().
   //
   ASSERT (Format != NULL);
 
+  DebugLevel = GetDebugPrintErrorLevel ();
+
+  Status = GetSerialDebugPrintErrorLevel (&SerialDebugLevel);
+  if (EFI_ERROR (Status)) {
+    SerialDebugLevel = DebugLevel;
+  }
+
   //
-  // Check driver debug mask value and global mask
+  // SerialDebugLevel can be more verbose than DebugLevel.
+  // Check if we have something to print
   //
-  if ((ErrorLevel & GetDebugPrintErrorLevel ()) == 0) {
+  if (((ErrorLevel & DebugLevel) == 0) && ((ErrorLevel & SerialDebugLevel) == 0)) {
     return;
   }
 
@@ -114,6 +126,20 @@ DebugPrintMarker (
     AsciiVSPrint (Buffer, sizeof (Buffer), Format, VaListMarker);
   } else {
     AsciiBSPrint (Buffer, sizeof (Buffer), Format, BaseListMarker);
+  }
+
+  //
+  // Send string to Memory Debug Log if enabled and error level matches
+  //
+  if (((ErrorLevel & DebugLevel) != 0) && MemDebugLogEnabled ()) {
+    MemDebugLogWrite ((CHAR8 *)Buffer, AsciiStrLen (Buffer));
+  }
+
+  //
+  // Check runtime debug mask value and global mask
+  //
+  if ((ErrorLevel & SerialDebugLevel) == 0) {
+    return;
   }
 
   //
@@ -211,6 +237,13 @@ DebugAssert (
   // Generate the ASSERT() message in Ascii format
   //
   AsciiSPrint (Buffer, sizeof (Buffer), "ASSERT [%a] %a(%d): %a\n", gEfiCallerBaseName, FileName, LineNumber, Description);
+
+  //
+  // Send string to Memory Debug Log if enabled
+  //
+  if (MemDebugLogEnabled ()) {
+    MemDebugLogWrite ((CHAR8 *)Buffer, AsciiStrLen (Buffer));
+  }
 
   //
   // Send the print string to the Console Output device

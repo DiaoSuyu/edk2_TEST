@@ -8,8 +8,7 @@
 
 **/
 
-#ifndef __EFI_IP6_IMPL_H__
-#define __EFI_IP6_IMPL_H__
+#pragma once
 
 #include <Uefi.h>
 
@@ -58,24 +57,24 @@
 #define IP6_SERVICE_SIGNATURE   SIGNATURE_32 ('I', 'P', '6', 'S')
 
 //
-// The state of IP6 protocol. It starts from UNCONFIGED. if it is
-// successfully configured, it goes to CONFIGED. if configure NULL
-// is called, it becomes UNCONFIGED again. If (partly) destroyed, it
+// The state of IP6 protocol. It starts from UNCONFIGURED. if it is
+// successfully configured, it goes to CONFIGURED. if configure NULL
+// is called, it becomes UNCONFIGURED again. If (partly) destroyed, it
 // becomes DESTROY.
 //
-#define IP6_STATE_UNCONFIGED  0
-#define IP6_STATE_CONFIGED    1
+#define IP6_STATE_UNCONFIGURED  0
+#define IP6_STATE_CONFIGURED    1
 
 //
 // The state of IP6 service. It starts from UNSTARTED. It transits
 // to STARTED if autoconfigure is started. If default address is
-// configured, it becomes CONFIGED. and if partly destroyed, it goes
+// configured, it becomes CONFIGURED. and if partly destroyed, it goes
 // to DESTROY.
 //
-#define IP6_SERVICE_UNSTARTED  0
-#define IP6_SERVICE_STARTED    1
-#define IP6_SERVICE_CONFIGED   2
-#define IP6_SERVICE_DESTROY    3
+#define IP6_SERVICE_UNSTARTED   0
+#define IP6_SERVICE_STARTED     1
+#define IP6_SERVICE_CONFIGURED  2
+#define IP6_SERVICE_DESTROY     3
 
 #define IP6_INSTANCE_FROM_PROTOCOL(Ip6) \
           CR ((Ip6), IP6_PROTOCOL, Ip6Proto, IP6_PROTOCOL_SIGNATURE)
@@ -114,7 +113,7 @@ typedef struct {
 //
 // IP6_RXDATA_WRAP wraps the data IP6 child delivers to the
 // upper layers. The received packet is kept in the Packet.
-// The Packet itself may be constructured from some fragments.
+// The Packet itself may be constructed from some fragments.
 // All the fragments of the Packet is organized by a
 // IP6_ASSEMBLE_ENTRY structure. If the Packet is recycled by
 // the upper layer, the assemble entry and its associated
@@ -221,23 +220,35 @@ struct _IP6_SERVICE {
   EFI_MANAGED_NETWORK_PROTOCOL       *Mnp;
 
   EFI_MANAGED_NETWORK_CONFIG_DATA    MnpConfigData;
-  EFI_SIMPLE_NETWORK_MODE            SnpMode;
 
-  EFI_EVENT                          Timer;
-  EFI_EVENT                          FasterTimer;
+  //
+  // SnpMode is a cached copy of the SNP device configuration data (MAC address,
+  // media header size, hardware address size, interface type, etc.). This copy is
+  // obtained during service initialization via GetModeData.
+  //
+  // IMPORTANT: This cached data becomes STALE if MnpConfigure() is called, as
+  // MnpConfigure triggers SNP Start/Initialize which may finalize or alter mode
+  // fields not set before Start. Code that calls MnpConfigure must refetch the
+  // SNP mode data via GetModeData after reconfiguration to ensure values like
+  // MediaHeaderSize, CurrentAddress, and HwAddressSize remain valid.
+  //
+  EFI_SIMPLE_NETWORK_MODE    SnpMode;
+
+  EFI_EVENT                  Timer;
+  EFI_EVENT                  FasterTimer;
 
   //
   // IPv6 Configuration Protocol instance
   //
-  IP6_CONFIG_INSTANCE                Ip6ConfigInstance;
+  IP6_CONFIG_INSTANCE        Ip6ConfigInstance;
 
   //
   // The string representation of the current mac address of the
   // NIC this IP6_SERVICE works on.
   //
-  CHAR16                             *MacString;
-  UINT32                             MaxPacketSize;
-  UINT32                             OldMaxPacketSize;
+  CHAR16                     *MacString;
+  UINT32                     MaxPacketSize;
+  UINT32                     OldMaxPacketSize;
 };
 
 /**
@@ -744,5 +755,3 @@ EFIAPI
 EfiIp6Poll (
   IN EFI_IP6_PROTOCOL  *This
   );
-
-#endif

@@ -36,6 +36,16 @@ qemu-system-x86_64 \
 ```
 
 
+## Firmware Config: opt/org.tianocore/FirmwareSetupSupport
+
+As the name suggests, this enables/disables Firmware setup support.  Default:
+enabled.  Usage:
+
+```
+qemu-system-x86_64 -fw_cfg name=opt/org.tianocore/FirmwareSetupSupport,string=no
+```
+
+
 ## TLS: etc/edk2/https/ciphers
 
 Configres the allowed TLS chiper suites.  Using the host's system
@@ -126,6 +136,47 @@ qemu-system-x86_64 -fw_cfg name=opt/org.tianocore/EFIShellSupport,string=no
 ```
 
 
+## Security: opt/org.tianocore/EnableLegacyLoader
+
+OVMF can load linux kernels in two ways:
+
+ * modern: load them as EFI binary, let the linux kernel's EFI stub
+   handle initrd loading, exiting boot services etc.
+ * legacy: load kernel + initrd directly, patch kernel setup header
+   with initrd location, ...
+
+OVMF will try the modern way first, in case of a failure fallback to
+the legacy method.  The legacy loader will not do secure boot
+verification though.  Disabling the legacy loader using this option
+will plug that hole.  It will also break booting prehistoric kernels
+without EFI stub.  If you are using kernels that old secure boot
+support is the least of your problems though ...
+
+The linux kernel is typically signed by the distro secure boot keys
+and is verified by the distro `shim.efi` binary.  qemu version 10.0
+(released in April 2025) got support for passing the shim binary
+(additionally to kernel + initrd) to the firmware, so the usual secure
+boot verification can work with direct kernel load too.
+
+In edk2-stable202502 and newer the EnableLegacyLoader config option is
+available and enabled by default.
+
+In edk2-stable202602 and newer the EnableLegacyLoader config option is
+disabled by default.
+
+Here is the qemu command line for direct kernel boot with secure boot
+verification:
+
+```
+qemu-system-x86_64 \
+    -shim /boot/efi/EFI/${distro}/shimx64.efi \
+    -kernel /path/to/kernel \
+    -initrd /path/to/initamfs \
+    -append "kernel command line" \
+    -fw_cfg name=opt/org.tianocore/EnableLegacyLoader,string=no
+```
+
+
 ## Platform: opt/org.tianocore/X-Cpuhp-Bugcheck-Override
 
 On some older qemu versions CPU hotplug support was broken.  OVMF
@@ -189,6 +240,31 @@ qemu-system-x86_64 -fw_cfg name=opt/org.tianocore/PagingLevel,string=5
 ```
 
 
+## Debug: opt/org.tianocore/DebugLevel
+
+Override the serial debug log level at boot time without rebuilding
+the firmware.  When set, serial port output uses this level; the
+memory debug log continues to use the compiled-in level.  Currently
+only supported on ArmVirtQemu.
+
+Accepted values:
+
+- ``silent`` — only error messages (DEBUG_ERROR)
+- ``verbose`` — use the compiled-in PcdDebugPrintErrorLevel
+- A hex bitmask (e.g. ``0x80000040``)
+
+When the fw_cfg entry is absent, the value of
+``PcdSerialDebugPrintErrorLevel`` is used (default: ``verbose``).
+
+Usage:
+
+```
+qemu-system-aarch64 -fw_cfg name=opt/org.tianocore/DebugLevel,string=silent
+qemu-system-aarch64 -fw_cfg name=opt/org.tianocore/DebugLevel,string=verbose
+qemu-system-aarch64 -fw_cfg name=opt/org.tianocore/DebugLevel,string=0x80000000
+```
+
+
 ## Other: opt/org.tianocore/UsbStorageSupport
 
 This enables/disables the edk2 driver for USB storage devices.
@@ -196,6 +272,16 @@ Default: enabled.  Usage:
 
 ```
 qemu-system-x86_64 -fw_cfg name=opt/org.tianocore/UsbStorageSupport,string=yes
+```
+
+
+## Other: opt/org.tianocore/SDCardSupport
+
+This enables/disables the edk2 drivers SD card support.
+Default: enabled.  Usage:
+
+```
+qemu-system-x86_64 -fw_cfg name=opt/org.tianocore/SDCardSupport,string=no
 ```
 
 

@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_IP6_COMMON_H__
-#define __EFI_IP6_COMMON_H__
+#pragma once
 
 #define IP6_LINK_EQUAL(Mac1, Mac2)  (CompareMem ((Mac1), (Mac2), sizeof (EFI_MAC_ADDRESS)) == 0)
 
@@ -27,7 +26,7 @@
 #define IP6_LINK_LOCAL_SCOPE       2
 #define IP6_SITE_LOCAL_SCOPE       5
 
-#define IP6_INFINIT_LIFETIME  0xFFFFFFFF
+#define IP6_INFINITE_LIFETIME  0xFFFFFFFF
 
 #define IP6_HOP_LIMIT  255
 //
@@ -294,7 +293,7 @@ Ip6GetMulticastMac (
   );
 
 /**
-  Convert the multibyte field in IP header's byter order.
+  Convert the multibyte field in IP header's byte order.
   In spite of its name, it can also be used to convert from
   host to network byte order.
 
@@ -307,5 +306,3 @@ EFI_IP6_HEADER *
 Ip6NtohHead (
   IN OUT EFI_IP6_HEADER  *Head
   );
-
-#endif

@@ -184,6 +184,7 @@ PxeBcArpCacheUpdate (
 {
   PXEBC_PRIVATE_DATA      *Private;
   EFI_PXE_BASE_CODE_MODE  *Mode;
+  EFI_ARP_FIND_DATA       *ArpEntries;
   EFI_ARP_FIND_DATA       *ArpEntry;
   UINT32                  EntryLength;
   UINT32                  EntryCount;
@@ -204,12 +205,14 @@ PxeBcArpCacheUpdate (
                            NULL,
                            &EntryLength,
                            &EntryCount,
-                           &ArpEntry,
+                           &ArpEntries,
                            TRUE
                            );
   if (EFI_ERROR (Status)) {
     return;
   }
+
+  ArpEntry = ArpEntries;
 
   //
   // Update the Arp cache in mode data.
@@ -229,6 +232,11 @@ PxeBcArpCacheUpdate (
       );
     ArpEntry = (EFI_ARP_FIND_DATA *)((UINT8 *)ArpEntry + EntryLength);
   }
+
+  //
+  // The buffer was allocated by Arp->Find (), free it here.
+  //
+  FreePool (ArpEntries);
 }
 
 /**
@@ -252,6 +260,7 @@ PxeBcIcmpErrorDpcHandle (
   UINTN                   Index;
   UINT32                  CopiedLen;
   UINT8                   *IcmpError;
+  UINT32                  FragmentLen;
 
   Private = (PXEBC_PRIVATE_DATA *)Context;
   Mode    = &Private->Mode;
@@ -311,34 +320,26 @@ PxeBcIcmpErrorDpcHandle (
       (Type != ICMP_PARAMETER_PROBLEM))
   {
     //
-    // The type of the receveid ICMP message should be ICMP_ERROR_MESSAGE.
+    // The type of the received ICMP message should be ICMP_ERROR_MESSAGE.
     //
     goto ON_RECYCLE;
   }
 
   //
-  // Copy the right ICMP error message into mode data.
+  // Copy ICMP error fragments into Mode->IcmpError in order. The maximum
+  // buffer size is sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR); truncate any excess.
   //
-  CopiedLen = 0;
-  IcmpError = (UINT8 *)&Mode->IcmpError;
-
-  for (Index = 0; Index < RxData->FragmentCount; Index++) {
-    CopiedLen += RxData->FragmentTable[Index].FragmentLength;
-    if (CopiedLen <= sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR)) {
-      CopyMem (
-        IcmpError,
-        RxData->FragmentTable[Index].FragmentBuffer,
-        RxData->FragmentTable[Index].FragmentLength
-        );
-    } else {
-      CopyMem (
-        IcmpError,
-        RxData->FragmentTable[Index].FragmentBuffer,
-        CopiedLen - sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR)
-        );
-    }
-
-    IcmpError += CopiedLen;
+  ZeroMem (&Mode->IcmpError, sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR));
+  for (Index = 0, IcmpError = (UINT8 *)&Mode->IcmpError, CopiedLen = 0;
+       (Index < RxData->FragmentCount) &&
+       (CopiedLen < sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR));
+       Index++, IcmpError += FragmentLen, CopiedLen += FragmentLen)
+  {
+    FragmentLen = MIN (
+                    RxData->FragmentTable[Index].FragmentLength,
+                    (UINT32)(sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR) - CopiedLen)
+                    );
+    CopyMem (IcmpError, RxData->FragmentTable[Index].FragmentBuffer, FragmentLen);
   }
 
 ON_RECYCLE:
@@ -387,6 +388,7 @@ PxeBcIcmp6ErrorDpcHandle (
   UINT8                   Type;
   UINT32                  CopiedLen;
   UINT8                   *Icmp6Error;
+  UINT32                  FragmentLen;
 
   Private = (PXEBC_PRIVATE_DATA *)Context;
   Mode    = &Private->Mode;
@@ -443,34 +445,26 @@ PxeBcIcmp6ErrorDpcHandle (
       (Type != ICMP_V6_PARAMETER_PROBLEM))
   {
     //
-    // The type of the receveid packet should be an ICMP6 error message.
+    // The type of the received packet should be an ICMP6 error message.
     //
     goto ON_RECYCLE;
   }
 
   //
-  // Copy the right ICMP6 error message into mode data.
+  // Copy ICMP error fragments into Mode->IcmpError in order. The maximum
+  // buffer size is sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR); truncate any excess.
   //
-  CopiedLen  = 0;
-  Icmp6Error = (UINT8 *)&Mode->IcmpError;
-
-  for (Index = 0; Index < RxData->FragmentCount; Index++) {
-    CopiedLen += RxData->FragmentTable[Index].FragmentLength;
-    if (CopiedLen <= sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR)) {
-      CopyMem (
-        Icmp6Error,
-        RxData->FragmentTable[Index].FragmentBuffer,
-        RxData->FragmentTable[Index].FragmentLength
-        );
-    } else {
-      CopyMem (
-        Icmp6Error,
-        RxData->FragmentTable[Index].FragmentBuffer,
-        CopiedLen - sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR)
-        );
-    }
-
-    Icmp6Error += CopiedLen;
+  ZeroMem (&Mode->IcmpError, sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR));
+  for (Index = 0, Icmp6Error = (UINT8 *)&Mode->IcmpError, CopiedLen = 0;
+       (Index < RxData->FragmentCount) &&
+       (CopiedLen < sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR));
+       Index++, Icmp6Error += FragmentLen, CopiedLen += FragmentLen)
+  {
+    FragmentLen = MIN (
+                    RxData->FragmentTable[Index].FragmentLength,
+                    (UINT32)(sizeof (EFI_PXE_BASE_CODE_ICMP_ERROR) - CopiedLen)
+                    );
+    CopyMem (Icmp6Error, RxData->FragmentTable[Index].FragmentBuffer, FragmentLen);
   }
 
 ON_RECYCLE:
@@ -620,7 +614,7 @@ PxeBcConfigUdp6Write (
 /**
   This function is to configure a UDPv4 instance for UdpWrite.
 
-  @param[in]       Udp4                 The pointer to EFI_UDP4_PROTOCOL.
+  @param[in]       Private              The PXE private data for the IPv4 operation.
   @param[in]       Session              The pointer to the UDP4 session data.
   @param[in]       TimeoutEvent         The event for timeout.
   @param[in]       Gateway              The pointer to the gateway address.
@@ -637,7 +631,7 @@ PxeBcConfigUdp6Write (
 **/
 EFI_STATUS
 PxeBcUdp4Write (
-  IN EFI_UDP4_PROTOCOL      *Udp4,
+  IN PXEBC_PRIVATE_DATA     *Private,
   IN EFI_UDP4_SESSION_DATA  *Session,
   IN EFI_EVENT              TimeoutEvent,
   IN EFI_IPv4_ADDRESS       *Gateway      OPTIONAL,
@@ -654,7 +648,9 @@ PxeBcUdp4Write (
   UINT32                     DataLength;
   BOOLEAN                    IsDone;
   EFI_STATUS                 Status;
+  EFI_UDP4_PROTOCOL          *Udp4;
 
+  Udp4 = Private->Udp4Write;
   //
   // Arrange one fragment buffer for data, and another fragment buffer for header if has.
   //
@@ -705,14 +701,19 @@ PxeBcUdp4Write (
   //
   // Poll the UDPv6 read instance if no packet received and no timeout triggered.
   //
-  while (!IsDone &&
+  while (!Private->Ip4Disconnected &&
+         !IsDone &&
          Token.Status == EFI_NOT_READY &&
          EFI_ERROR (gBS->CheckEvent (TimeoutEvent)))
   {
     Udp4->Poll (Udp4);
   }
 
-  Status = (Token.Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token.Status;
+  if (Private->Ip4Disconnected) {
+    Status = EFI_DEVICE_ERROR;
+  } else {
+    Status = (Token.Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token.Status;
+  }
 
 ON_EXIT:
   if (Token.Event != NULL) {
@@ -727,7 +728,7 @@ ON_EXIT:
 /**
   This function is to configure a UDPv4 instance for UdpWrite.
 
-  @param[in]       Udp6                 The pointer to EFI_UDP6_PROTOCOL.
+  @param[in]       Private              The PXE private data for the IPv6 operation.
   @param[in]       Session              The pointer to the UDP6 session data.
   @param[in]       TimeoutEvent         The event for timeout.
   @param[in]       HeaderSize           An optional field which may be set to the length of a header
@@ -743,7 +744,7 @@ ON_EXIT:
 **/
 EFI_STATUS
 PxeBcUdp6Write (
-  IN EFI_UDP6_PROTOCOL      *Udp6,
+  IN PXEBC_PRIVATE_DATA     *Private,
   IN EFI_UDP6_SESSION_DATA  *Session,
   IN EFI_EVENT              TimeoutEvent,
   IN UINTN                  *HeaderSize   OPTIONAL,
@@ -759,7 +760,9 @@ PxeBcUdp6Write (
   UINT32                     DataLength;
   BOOLEAN                    IsDone;
   EFI_STATUS                 Status;
+  EFI_UDP6_PROTOCOL          *Udp6;
 
+  Udp6 = Private->Udp6Write;
   //
   // Arrange one fragment buffer for data, and another fragment buffer for header if has.
   //
@@ -806,14 +809,19 @@ PxeBcUdp6Write (
   //
   // Poll the UDPv6 read instance if no packet received and no timeout triggered.
   //
-  while (!IsDone &&
+  while (!Private->Ip6Disconnected &&
+         !IsDone &&
          Token.Status == EFI_NOT_READY &&
          EFI_ERROR (gBS->CheckEvent (TimeoutEvent)))
   {
     Udp6->Poll (Udp6);
   }
 
-  Status = (Token.Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token.Status;
+  if (Private->Ip6Disconnected) {
+    Status = EFI_DEVICE_ERROR;
+  } else {
+    Status = (Token.Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token.Status;
+  }
 
 ON_EXIT:
   if (Token.Event != NULL) {
@@ -1127,7 +1135,7 @@ PxeBcFilterBySrcPort (
 /**
   This function is to receive packet using Udp4Read.
 
-  @param[in]       Udp4                 The pointer to EFI_UDP4_PROTOCOL.
+  @param[in]       Private              The PXE private data for the IPv4 operation.
   @param[in]       Token                The pointer to EFI_UDP4_COMPLETION_TOKEN.
   @param[in]       Mode                 The pointer to EFI_PXE_BASE_CODE_MODE.
   @param[in]       TimeoutEvent         The event for timeout.
@@ -1145,7 +1153,7 @@ PxeBcFilterBySrcPort (
 **/
 EFI_STATUS
 PxeBcUdp4Read (
-  IN     EFI_UDP4_PROTOCOL           *Udp4,
+  IN     PXEBC_PRIVATE_DATA          *Private,
   IN     EFI_UDP4_COMPLETION_TOKEN   *Token,
   IN     EFI_PXE_BASE_CODE_MODE      *Mode,
   IN     EFI_EVENT                   TimeoutEvent,
@@ -1161,7 +1169,9 @@ PxeBcUdp4Read (
   EFI_UDP4_RECEIVE_DATA  *RxData;
   EFI_UDP4_SESSION_DATA  *Session;
   EFI_STATUS             Status;
+  EFI_UDP4_PROTOCOL      *Udp4;
 
+  Udp4          = Private->Udp4Read;
   Token->Status = EFI_NOT_READY;
   *IsDone       = FALSE;
 
@@ -1173,7 +1183,8 @@ PxeBcUdp4Read (
   //
   // Poll the UDPv6 read instance if no packet received and no timeout triggered.
   //
-  while (!(*IsDone) &&
+  while (!Private->Ip4Disconnected &&
+         !(*IsDone) &&
          Token->Status == EFI_NOT_READY &&
          EFI_ERROR (gBS->CheckEvent (TimeoutEvent)))
   {
@@ -1189,6 +1200,10 @@ PxeBcUdp4Read (
     {
       break;
     }
+  }
+
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
   }
 
   Status = (Token->Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token->Status;
@@ -1232,7 +1247,7 @@ PxeBcUdp4Read (
 /**
   This function is to receive packets using Udp6Read.
 
-  @param[in]       Udp6                 The pointer to EFI_UDP6_PROTOCOL.
+  @param[in]       Private              The PXE private data for the IPv6 operation.
   @param[in]       Token                The pointer to EFI_UDP6_COMPLETION_TOKEN.
   @param[in]       Mode                 The pointer to EFI_PXE_BASE_CODE_MODE.
   @param[in]       TimeoutEvent         The event for timeout.
@@ -1250,7 +1265,7 @@ PxeBcUdp4Read (
 **/
 EFI_STATUS
 PxeBcUdp6Read (
-  IN     EFI_UDP6_PROTOCOL           *Udp6,
+  IN     PXEBC_PRIVATE_DATA          *Private,
   IN     EFI_UDP6_COMPLETION_TOKEN   *Token,
   IN     EFI_PXE_BASE_CODE_MODE      *Mode,
   IN     EFI_EVENT                   TimeoutEvent,
@@ -1266,7 +1281,9 @@ PxeBcUdp6Read (
   EFI_UDP6_RECEIVE_DATA  *RxData;
   EFI_UDP6_SESSION_DATA  *Session;
   EFI_STATUS             Status;
+  EFI_UDP6_PROTOCOL      *Udp6;
 
+  Udp6          = Private->Udp6Read;
   Token->Status = EFI_NOT_READY;
   *IsDone       = FALSE;
 
@@ -1278,7 +1295,8 @@ PxeBcUdp6Read (
   //
   // Poll the UDPv6 read instance if no packet received and no timeout triggered.
   //
-  while (!(*IsDone) &&
+  while (!Private->Ip6Disconnected &&
+         !(*IsDone) &&
          Token->Status == EFI_NOT_READY &&
          EFI_ERROR (gBS->CheckEvent (TimeoutEvent)))
   {
@@ -1294,6 +1312,10 @@ PxeBcUdp6Read (
     {
       break;
     }
+  }
+
+  if (Private->Ip6Disconnected) {
+    return EFI_DEVICE_ERROR;
   }
 
   Status = (Token->Status == EFI_NOT_READY) ? EFI_TIMEOUT : Token->Status;

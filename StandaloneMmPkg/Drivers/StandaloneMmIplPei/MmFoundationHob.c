@@ -13,6 +13,7 @@
 #include <Guid/MmCpuSyncConfig.h>
 #include <Guid/MmProfileData.h>
 #include <Guid/MmUnblockRegion.h>
+#include <Guid/MmStatusCodeUseSerial.h>
 #include <Register/Intel/Cpuid.h>
 #include <Register/Intel/ArchitecturalMsr.h>
 
@@ -202,6 +203,43 @@ MmIplBuildMmCpuSyncConfigHob (
     MmSyncModeInfoHob->RelaxedApMode = (BOOLEAN)(PcdGet8 (PcdCpuSmmSyncMode) == MmCpuSyncModeRelaxedAp);
     MmSyncModeInfoHob->Timeout       = PcdGet64 (PcdCpuSmmApSyncTimeout);
     MmSyncModeInfoHob->Timeout2      = PcdGet64 (PcdCpuSmmApSyncTimeout2);
+  }
+
+  *HobBufferSize = HobLength;
+}
+
+/**
+  Builds MM Status Code Use Serial HOB.
+
+  This function builds MM Status Code Use Serial HOB.
+  It can only be invoked during PEI phase;
+  If new HOB buffer is NULL, then ASSERT().
+
+  @param[in]       Hob            The pointer of new HOB buffer.
+  @param[in, out]  HobBufferSize  The available size of the HOB buffer when as input.
+                                  The used size of when as output.
+
+**/
+VOID
+MmIplBuildMmStatusCodeUseSerialHob (
+  IN UINT8      *Hob,
+  IN OUT UINTN  *HobBufferSize
+  )
+{
+  EFI_HOB_GUID_TYPE          *GuidHob;
+  MM_STATUS_CODE_USE_SERIAL  *MmStatusCodeUseSerial;
+  UINT16                     HobLength;
+
+  HobLength = ALIGN_VALUE (sizeof (EFI_HOB_GUID_TYPE) + sizeof (MM_STATUS_CODE_USE_SERIAL), 8);
+  if (*HobBufferSize >= HobLength) {
+    ASSERT (Hob != NULL);
+    MmIplCreateHob (Hob, EFI_HOB_TYPE_GUID_EXTENSION, HobLength);
+
+    GuidHob = (EFI_HOB_GUID_TYPE *)Hob;
+    CopyGuid (&GuidHob->Name, &gMmStatusCodeUseSerialHobGuid);
+
+    MmStatusCodeUseSerial                      = (MM_STATUS_CODE_USE_SERIAL *)(GuidHob + 1);
+    MmStatusCodeUseSerial->StatusCodeUseSerial = PcdGetBool (PcdStatusCodeUseSerial);
   }
 
   *HobBufferSize = HobLength;
@@ -519,15 +557,15 @@ CollectPlatformMemoryRegions (
   // Collect memory ranges
   //
   while (Hob.Raw < PlatformHobList + PlatformHobSize) {
-    if (Hob.Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-      if (  (Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_MEMORY_MAPPED_IO)
-         || (Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY)
-         || (Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_FIRMWARE_DEVICE)
-         || (Hob.ResourceDescriptor->ResourceType == EFI_RESOURCE_MEMORY_RESERVED))
+    if (IS_RESOURCE_DESCRIPTOR_HOB (Hob)) {
+      if (  (Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_MEMORY_MAPPED_IO)
+         || (Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY)
+         || (Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_FIRMWARE_DEVICE)
+         || (Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_MEMORY_RESERVED))
       {
         if (Index < *MemoryRegionCount) {
-          MemoryRegion[Index].Base   = Hob.ResourceDescriptor->PhysicalStart;
-          MemoryRegion[Index].Length = Hob.ResourceDescriptor->ResourceLength;
+          MemoryRegion[Index].Base   = Hob.ResourceDescriptor2->PhysicalStart;
+          MemoryRegion[Index].Length = Hob.ResourceDescriptor2->ResourceLength;
         }
 
         Index++;
@@ -958,6 +996,13 @@ CreateMmFoundationHobList (
   UsedSize += HobLength;
 
   //
+  // Build MM Status Code Use Serial HOB
+  //
+  HobLength = GetRemainingHobSize (*FoundationHobSize, UsedSize);
+  MmIplBuildMmStatusCodeUseSerialHob (FoundationHobList + UsedSize, &HobLength);
+  UsedSize += HobLength;
+
+  //
   // Build CPU SMM base HOB in MM HOB list
   //
   HobLength = GetRemainingHobSize (*FoundationHobSize, UsedSize);
@@ -981,9 +1026,12 @@ CreateMmFoundationHobList (
   //
   // Build ACPI variable HOB
   //
-  HobLength = GetRemainingHobSize (*FoundationHobSize, UsedSize);
-  MmIplCopyGuidHob (FoundationHobList + UsedSize, &HobLength, &gEfiAcpiVariableGuid, FALSE);
-  UsedSize += HobLength;
+  if (PcdGetBool (PcdAcpiS3Enable)) {
+    // Only check on this variable when S3 needs it.
+    HobLength = GetRemainingHobSize (*FoundationHobSize, UsedSize);
+    MmIplCopyGuidHob (FoundationHobList + UsedSize, &HobLength, &gEfiAcpiVariableGuid, FALSE);
+    UsedSize += HobLength;
+  }
 
   if (FeaturePcdGet (PcdCpuSmmProfileEnable)) {
     //
@@ -1028,4 +1076,34 @@ CreateMmFoundationHobList (
 
   *FoundationHobSize = UsedSize;
   return Status;
+}
+
+/**
+
+  Builds a Handoff Information Table HOB.
+
+  @param Hob       - Pointer to handoff information table HOB.
+  @param HobEnd    - End of the HOB list.
+
+**/
+VOID
+CreateMmHobHandoffInfoTable (
+  IN EFI_HOB_HANDOFF_INFO_TABLE  *Hob,
+  IN VOID                        *HobEnd
+  )
+{
+  ASSERT ((Hob != NULL) && (HobEnd != NULL));
+
+  Hob->Header.HobType   = EFI_HOB_TYPE_HANDOFF;
+  Hob->Header.HobLength = (UINT16)sizeof (EFI_HOB_HANDOFF_INFO_TABLE);
+  Hob->Header.Reserved  = 0;
+
+  Hob->Version  = EFI_HOB_HANDOFF_TABLE_VERSION;
+  Hob->BootMode = GetBootModeHob ();
+
+  Hob->EfiMemoryTop        = 0;
+  Hob->EfiMemoryBottom     = 0;
+  Hob->EfiFreeMemoryTop    = 0;
+  Hob->EfiFreeMemoryBottom = 0;
+  Hob->EfiEndOfHobList     = (EFI_PHYSICAL_ADDRESS)(UINTN)HobEnd;
 }

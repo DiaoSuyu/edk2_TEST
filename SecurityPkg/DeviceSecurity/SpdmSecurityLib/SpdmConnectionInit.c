@@ -11,8 +11,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 LIST_ENTRY  mSpdmDeviceContextList = INITIALIZE_LIST_HEAD_VARIABLE (mSpdmDeviceContextList);
 
-#define CONNECTUIN_FAILURE_GET_SPDM_UID_FAILED      "Fail to get Spdm Uid"
-#define CONNECTUIN_FAILURE_STGNATURE_DB_FUL_STRING  "The Signature database devdb is full"
+#define CONNECTION_FAILURE_GET_SPDM_UID_FAILED       "Fail to get Spdm Uid"
+#define CONNECTION_FAILURE_SIGNATURE_DB_FULL_STRING  "The Signature database devdb is full"
 
 /**
   record Spdm Io protocol into the context list.
@@ -222,8 +222,8 @@ CreateSpdmDeviceContext (
     SpdmDeviceInfo->MaxSpdmMsgSize,
     SpdmDeviceInfo->TransportHeaderSize,
     SpdmDeviceInfo->TransportTailSize,
-    SpdmDeviceInfo->TransportEncodeMessage,
-    SpdmDeviceInfo->TransportDecodeMessage
+    (libspdm_transport_encode_message_func)SpdmDeviceInfo->TransportEncodeMessage,
+    (libspdm_transport_decode_message_func)SpdmDeviceInfo->TransportDecodeMessage
     );
 
   SpdmRegisterDeviceBufferFunc (
@@ -292,8 +292,8 @@ CreateSpdmDeviceContext (
   Status = GetSpdmUid (&SpdmDeviceContext->DeviceUID);
   if (EFI_ERROR (Status)) {
     Status = RecordConnectionFailureStatus (
-               CONNECTUIN_FAILURE_GET_SPDM_UID_FAILED,
-               sizeof (CONNECTUIN_FAILURE_GET_SPDM_UID_FAILED)
+               CONNECTION_FAILURE_GET_SPDM_UID_FAILED,
+               sizeof (CONNECTION_FAILURE_GET_SPDM_UID_FAILED)
                );
     if (EFI_ERROR (Status)) {
       goto Error;
@@ -338,13 +338,13 @@ CreateSpdmDeviceContext (
         DataSize = DbList->SignatureSize - sizeof (EFI_GUID);
 
         ZeroMem (&Parameter, sizeof (Parameter));
-        Parameter.location = SpdmDataLocationLocal;
-        SpdmReturn         = SpdmSetData (SpdmContext, SpdmDataPeerPublicRootCert, &Parameter, Data, DataSize);
+        Parameter.location = LIBSPDM_DATA_LOCATION_LOCAL;
+        SpdmReturn         = SpdmSetData (SpdmContext, LIBSPDM_DATA_PEER_PUBLIC_ROOT_CERT, &Parameter, Data, DataSize);
         if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
           if (SpdmReturn == LIBSPDM_STATUS_BUFFER_FULL) {
             Status = RecordConnectionFailureStatus (
-                       CONNECTUIN_FAILURE_STGNATURE_DB_FUL_STRING,
-                       sizeof (CONNECTUIN_FAILURE_STGNATURE_DB_FUL_STRING)
+                       CONNECTION_FAILURE_SIGNATURE_DB_FULL_STRING,
+                       sizeof (CONNECTION_FAILURE_SIGNATURE_DB_FULL_STRING)
                        );
             if (EFI_ERROR (Status)) {
               goto Error;
@@ -366,22 +366,22 @@ CreateSpdmDeviceContext (
 
   Data8 = 0;
   ZeroMem (&Parameter, sizeof (Parameter));
-  Parameter.location = SpdmDataLocationLocal;
-  SpdmReturn         = SpdmSetData (SpdmContext, SpdmDataCapabilityCTExponent, &Parameter, &Data8, sizeof (Data8));
+  Parameter.location = LIBSPDM_DATA_LOCATION_LOCAL;
+  SpdmReturn         = SpdmSetData (SpdmContext, LIBSPDM_DATA_CAPABILITY_CT_EXPONENT, &Parameter, &Data8, sizeof (Data8));
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
     ASSERT (FALSE);
     goto Error;
   }
 
   Data32     = 0;
-  SpdmReturn = SpdmSetData (SpdmContext, SpdmDataCapabilityFlags, &Parameter, &Data32, sizeof (Data32));
+  SpdmReturn = SpdmSetData (SpdmContext, LIBSPDM_DATA_CAPABILITY_FLAGS, &Parameter, &Data32, sizeof (Data32));
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
     ASSERT (FALSE);
     goto Error;
   }
 
   Data8      = SPDM_MEASUREMENT_SPECIFICATION_DMTF;
-  SpdmReturn = SpdmSetData (SpdmContext, SpdmDataMeasurementSpec, &Parameter, &Data8, sizeof (Data8));
+  SpdmReturn = SpdmSetData (SpdmContext, LIBSPDM_DATA_MEASUREMENT_SPEC, &Parameter, &Data8, sizeof (Data8));
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
     ASSERT (FALSE);
     goto Error;
@@ -398,7 +398,7 @@ CreateSpdmDeviceContext (
              SPDM_ALGORITHMS_BASE_ASYM_ALGO_TPM_ALG_ECDSA_ECC_NIST_P521;
   }
 
-  SpdmReturn = SpdmSetData (SpdmContext, SpdmDataBaseAsymAlgo, &Parameter, &Data32, sizeof (Data32));
+  SpdmReturn = SpdmSetData (SpdmContext, LIBSPDM_DATA_BASE_ASYM_ALGO, &Parameter, &Data32, sizeof (Data32));
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
     ASSERT (FALSE);
     goto Error;
@@ -412,8 +412,16 @@ CreateSpdmDeviceContext (
              SPDM_ALGORITHMS_BASE_HASH_ALGO_TPM_ALG_SHA_512;
   }
 
-  SpdmReturn = SpdmSetData (SpdmContext, SpdmDataBaseHashAlgo, &Parameter, &Data32, sizeof (Data32));
+  SpdmReturn = SpdmSetData (SpdmContext, LIBSPDM_DATA_BASE_HASH_ALGO, &Parameter, &Data32, sizeof (Data32));
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
+    ASSERT (FALSE);
+    goto Error;
+  }
+
+  Data8 = SPDM_ALGORITHMS_OPAQUE_DATA_FORMAT_1;
+  SpdmSetData (SpdmContext, LIBSPDM_DATA_OTHER_PARAMS_SUPPORT, &Parameter, &Data8, sizeof (Data8));
+  if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
+    DEBUG ((DEBUG_ERROR, "SpdmSetDataOtherParamsSupport - %p\n", SpdmReturn));
     ASSERT (FALSE);
     goto Error;
   }
@@ -433,9 +441,9 @@ CreateSpdmDeviceContext (
   }
 
   ZeroMem (&Parameter, sizeof (Parameter));
-  Parameter.location = SpdmDataLocationConnection;
+  Parameter.location = LIBSPDM_DATA_LOCATION_CONNECTION;
   DataSize           = sizeof (Data16);
-  SpdmReturn         = SpdmGetData (SpdmContext, SpdmDataSpdmVersion, &Parameter, &Data16, &DataSize);
+  SpdmReturn         = SpdmGetData (SpdmContext, LIBSPDM_DATA_SPDM_VERSION, &Parameter, &Data16, &DataSize);
   if (LIBSPDM_STATUS_IS_ERROR (SpdmReturn)) {
     DEBUG ((DEBUG_ERROR, "SpdmGetData - %p\n", SpdmReturn));
     goto Error;
@@ -461,6 +469,23 @@ DestroySpdmDeviceContext (
   IN SPDM_DEVICE_CONTEXT  *SpdmDeviceContext
   )
 {
+  LIST_ENTRY                    *Link;
+  SPDM_DEVICE_CONTEXT_INSTANCE  *Instance;
+
+  //
+  // Remove this context from the tracking list before freeing it, otherwise a
+  // later GetSpdmIoProtocolViaSpdmContext () would dereference freed memory.
+  //
+  Link = GetFirstNode (&mSpdmDeviceContextList);
+  while (!IsNull (&mSpdmDeviceContextList, Link)) {
+    Instance = SPDM_DEVICE_CONTEXT_INSTANCE_FROM_LINK (Link);
+    Link     = GetNextNode (&mSpdmDeviceContextList, Link);
+    if (Instance->SpdmDeviceContext == SpdmDeviceContext) {
+      RemoveEntryList (&Instance->Link);
+      FreePool (Instance);
+    }
+  }
+
   // need zero memory in case of secret in memory.
   if (SpdmDeviceContext->SpdmContext != NULL) {
     ZeroMem (SpdmDeviceContext->SpdmContext, SpdmDeviceContext->SpdmContextSize);

@@ -8,8 +8,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _NET_LIB_H_
-#define _NET_LIB_H_
+#pragma once
 
 #include <Protocol/Ip6.h>
 
@@ -93,6 +92,16 @@ typedef UINT16  TCP_PORTNO;
 // Number of 100ns units time Interval for network media state detect
 //
 #define MEDIA_STATE_DETECT_TIME_INTERVAL  1000000U
+
+//
+// Number of attempts to detect network media through SNP
+//
+#define SNP_MEDIA_DETECT_ATTEMPTS  1
+
+//
+// Amount of time to wait for network media to be detected through SNP, in 100ns units
+//
+#define SNP_MEDIA_DETECT_WAITING_TIME  EFI_TIMER_PERIOD_SECONDS(2)
 
 #pragma pack(1)
 
@@ -818,10 +827,10 @@ typedef struct {
   UINTN         Count;
 } NET_MAP;
 
-#define NET_MAP_INCREAMENT  64
+#define NET_MAP_INCREMENT  64
 
 /**
-  Initialize the netmap. Netmap is a reposity to keep the <Key, Value> pairs.
+  Initialize the netmap. Netmap is a repository to keep the <Key, Value> pairs.
 
   Initialize the forward and backward links of two head nodes donated by Map->Used
   and Map->Recycled of two doubly linked lists.
@@ -1297,21 +1306,28 @@ NetLibDetectMedia (
   of media states can be detected: EFI_SUCCESS, EFI_NOT_READY and EFI_NO_MEDIA, represents
   connected state, connecting state and no media state respectively. When function detects
   the current state is EFI_NOT_READY, it will loop to wait for next time's check until state
-  turns to be EFI_SUCCESS or EFI_NO_MEDIA. If Aip protocol is not supported, function will
-  call NetLibDetectMedia() and return state directly.
+  turns to be EFI_SUCCESS or EFI_NO_MEDIA. If AIP is unavailable or its media-state query
+  fails, fall back to SNP and poll for media to become present for up to the smaller of
+  Timeout and SNP_MEDIA_DETECT_WAITING_TIME, with SNP_MEDIA_DETECT_ATTEMPTS attempts.
 
   @param[in]   ServiceHandle    The handle where network service binding protocols are
                                 installed on.
   @param[in]   Timeout          The maximum number of 100ns units to wait when network
                                 is connecting. Zero value means detect once and return
-                                immediately.
+                                immediately. The SNP fallback waits for the smaller of
+                                Timeout and SNP_MEDIA_DETECT_WAITING_TIME.
   @param[out]  MediaState       The pointer to the detected media state.
 
   @retval EFI_SUCCESS           Media detection success.
   @retval EFI_INVALID_PARAMETER ServiceHandle is not a valid network device handle or
-                                MediaState pointer is NULL.
+                                MediaState pointer is NULL. When returned because no SNP
+                                handle is found, *MediaState is set to EFI_NO_MEDIA.
+  @retval EFI_UNSUPPORTED       Media detection is not supported. *MediaState is set to
+                                EFI_SUCCESS so that callers can try network access.
   @retval EFI_DEVICE_ERROR      A device error occurred.
-  @retval EFI_TIMEOUT           Network is connecting but timeout.
+  @retval EFI_TIMEOUT           Network is connecting but timeout, or the SNP fallback
+                                timed out waiting for media. *MediaState is
+                                EFI_NOT_READY.
 
 **/
 EFI_STATUS
@@ -2081,7 +2097,8 @@ NetbufQueAppend (
   @param[out]  Dest            The destination of the data to copy to.
 
   @return       The length of the actual copied data, or 0 if the offset
-                specified exceeds the total size of net buffer queue.
+                specified exceeds the total size of net buffer queue, or
+                a NetBuf pointer is NULL.
 
 **/
 UINT32
@@ -2270,5 +2287,3 @@ EFIAPI
 NetLibCreateDnsQName (
   IN  CHAR16  *DomainName
   );
-
-#endif

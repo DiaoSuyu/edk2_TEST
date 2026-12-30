@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __TLS_AUTH_CONFIG_NV_DATA_H__
-#define __TLS_AUTH_CONFIG_NV_DATA_H__
+#pragma once
 
 #include <Guid/TlsAuthConfigHii.h>
 
@@ -29,8 +28,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #define KEY_TLS_AUTH_CONFIG_VALUE_SAVE_AND_EXIT     0x1006
 #define KEY_TLS_AUTH_CONFIG_VALUE_NO_SAVE_AND_EXIT  0x1007
 
-#define OPTION_DEL_CA_ESTION_ID  0x2000
-#define OPTION_CONFIG_RANGE      0x1000
+#define OPTION_DEL_CA_SECTION_ID  0x2000
+#define OPTION_CONFIG_RANGE       0x1000
 
 #define LABEL_CA_DELETE  0x1101
 #define LABEL_END        0xffff
@@ -38,5 +37,3 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 typedef struct {
   CHAR16    CertGuid[TLS_AUTH_CONFIG_GUID_STORAGE_SIZE];
 } TLS_AUTH_CONFIG_IFR_NVDATA;
-
-#endif

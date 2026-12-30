@@ -7,6 +7,9 @@
 **/
 
 #include <PiPei.h>
+#include <Base.h>
+#include <Library/QemuFwCfgLib.h>
+#include <Library/HobLib.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -18,8 +21,10 @@
 #include <Library/PeilessStartupLib.h>
 #include <Library/PlatformInitLib.h>
 #include <Library/TdxHelperLib.h>
+#include <Library/QemuFwCfgSimpleParserLib.h>
 #include <ConfidentialComputingGuestAttr.h>
 #include <Guid/MemoryTypeInformation.h>
+#include <Library/MemDebugLogLib.h>
 #include <OvmfPlatforms.h>
 #include "PeilessStartupInternal.h"
 
@@ -42,10 +47,15 @@ InitializePlatform (
   EFI_HOB_PLATFORM_INFO  *PlatformInfoHob
   )
 {
-  VOID  *VariableStore;
+  VOID        *VariableStore;
+  EFI_STATUS  Status;
 
   DEBUG ((DEBUG_INFO, "InitializePlatform in Pei-less boot\n"));
   PlatformDebugDumpCmos ();
+
+  if (RETURN_ERROR (QemuFwCfgInitCache (PlatformInfoHob))) {
+    DEBUG ((DEBUG_ERROR, "QemuFwCfgInitCache failed !\n"));
+  }
 
   PlatformInfoHob->DefaultMaxCpuNumber = 64;
   PlatformInfoHob->PcdPciMmio64Size    = 0x800000000;
@@ -83,7 +93,18 @@ InitializePlatform (
   VariableStore                                  = PlatformReserveEmuVariableNvStore ();
   PlatformInfoHob->PcdEmuVariableNvStoreReserved = (UINT64)(UINTN)VariableStore;
   if (FeaturePcdGet (PcdSecureBootSupported)) {
-    PlatformInitEmuVariableNvStore (VariableStore);
+    //
+    // When Secure Boot is supported the emulated variable NV store holds the
+    // authenticated variables (PK/KEK/db/dbx) that gate image verification. If
+    // its initialization from the flash template fails the store is left in an
+    // attacker-influenced state, so fail closed instead of continuing the boot
+    // with an unverified Secure Boot configuration.
+    //
+    Status = PlatformInitEmuVariableNvStore (VariableStore);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "%a: PlatformInitEmuVariableNvStore failed: %r\n", __func__, Status));
+      return Status;
+    }
   }
 
   if (TdIsEnabled ()) {
@@ -116,6 +137,94 @@ InitializePlatform (
   return EFI_SUCCESS;
 }
 
+STATIC
+VOID
+MemDebugLogSetup (
+  VOID
+  )
+{
+  UINT32                  MemDebugLogBufPages;
+  VOID                    *Buffer;
+  MEM_DEBUG_LOG_HOB_DATA  HobData;
+  EFI_STATUS              Status;
+
+  Status = QemuFwCfgParseUint32 ("opt/ovmf/MemDebugLogPages", TRUE, &MemDebugLogBufPages);
+  if (EFI_ERROR (Status)) {
+    MemDebugLogBufPages = FixedPcdGet32 (PcdMemDebugLogPages);
+  }
+
+  if (MemDebugLogBufPages == 0) {
+    HobData.MemDebugLogBufAddr = 0;
+    BuildGuidDataHob (&gMemDebugLogHobGuid, &HobData, sizeof (HobData));
+    return;
+  }
+
+  if (MemDebugLogBufPages > MAX_MEM_DEBUG_LOG_PAGES) {
+    MemDebugLogBufPages = MAX_MEM_DEBUG_LOG_PAGES;
+  }
+
+  Buffer = AllocateRuntimePages (MemDebugLogBufPages);
+  if (Buffer == NULL) {
+    DEBUG ((DEBUG_ERROR, "%a: Failed to allocate Memory Debug Log buffer. Logging disabled\n", __func__));
+    HobData.MemDebugLogBufAddr = 0;
+    BuildGuidDataHob (&gMemDebugLogHobGuid, &HobData, sizeof (HobData));
+    return;
+  }
+
+  Status = MemDebugLogInit (
+             (EFI_PHYSICAL_ADDRESS)(UINTN)Buffer,
+             (UINT32)EFI_PAGES_TO_SIZE (MemDebugLogBufPages)
+             );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "%a: MemDebugLogInit failed: %r\n", __func__, Status));
+    FreePages (Buffer, MemDebugLogBufPages);
+    HobData.MemDebugLogBufAddr = 0;
+    BuildGuidDataHob (&gMemDebugLogHobGuid, &HobData, sizeof (HobData));
+    return;
+  }
+
+  if (FixedPcdGet32 (PcdOvmfEarlyMemDebugLogBase) != 0) {
+    Status = MemDebugLogCopy (
+               (EFI_PHYSICAL_ADDRESS)(UINTN)Buffer,
+               (EFI_PHYSICAL_ADDRESS)(UINTN)FixedPcdGet32 (PcdOvmfEarlyMemDebugLogBase)
+               );
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_WARN, "%a: MemDebugLogCopy failed: %r\n", __func__, Status));
+    }
+
+    ZeroMem (
+      (VOID *)(UINTN)FixedPcdGet32 (PcdOvmfEarlyMemDebugLogBase),
+      FixedPcdGet32 (PcdOvmfEarlyMemDebugLogSize)
+      );
+  }
+
+  HobData.MemDebugLogBufAddr = (EFI_PHYSICAL_ADDRESS)(UINTN)Buffer;
+  BuildGuidDataHob (&gMemDebugLogHobGuid, &HobData, sizeof (HobData));
+
+  DEBUG ((
+    DEBUG_INFO,
+    "%a: MemDebugLog buffer at 0x%lx, %d pages\n",
+    __func__,
+    (UINT64)(UINTN)Buffer,
+    MemDebugLogBufPages
+    ));
+}
+
+STATIC
+EFI_HOB_PLATFORM_INFO *
+BuildPlatformInfoHob (
+  VOID
+  )
+{
+  EFI_HOB_PLATFORM_INFO  PlatformInfoHob;
+  EFI_HOB_GUID_TYPE      *GuidHob;
+
+  ZeroMem (&PlatformInfoHob, sizeof PlatformInfoHob);
+  BuildGuidDataHob (&gUefiOvmfPkgPlatformInfoGuid, &PlatformInfoHob, sizeof (EFI_HOB_PLATFORM_INFO));
+  GuidHob = GetFirstGuidHob (&gUefiOvmfPkgPlatformInfoGuid);
+  return (EFI_HOB_PLATFORM_INFO *)GET_GUID_HOB_DATA (GuidHob);
+}
+
 /**
  * This function brings up the Tdx guest from SEC phase to DXE phase.
  * PEI phase is skipped because most of the components in PEI phase
@@ -134,7 +243,7 @@ PeilessStartup (
   EFI_SEC_PEI_HAND_OFF        *SecCoreData;
   EFI_FIRMWARE_VOLUME_HEADER  *BootFv;
   EFI_STATUS                  Status;
-  EFI_HOB_PLATFORM_INFO       PlatformInfoHob;
+  EFI_HOB_PLATFORM_INFO       *PlatformInfoHob;
   UINT32                      DxeCodeBase;
   UINT32                      DxeCodeSize;
   TD_RETURN_DATA              TdReturnData;
@@ -144,8 +253,6 @@ PeilessStartup (
   BootFv      = NULL;
   VmmHobList  = NULL;
   SecCoreData = (EFI_SEC_PEI_HAND_OFF *)Context;
-
-  ZeroMem (&PlatformInfoHob, sizeof (PlatformInfoHob));
 
   if (TdIsEnabled ()) {
     VmmHobList = (VOID *)(UINTN)FixedPcdGet32 (PcdOvmfSecGhcbBase);
@@ -184,16 +291,20 @@ PeilessStartup (
     }
   }
 
+  PlatformInfoHob = BuildPlatformInfoHob ();
+
   //
   // Initialize the Platform
   //
-  Status = InitializePlatform (&PlatformInfoHob);
+  Status = InitializePlatform (PlatformInfoHob);
   if (EFI_ERROR (Status)) {
     ASSERT (FALSE);
     CpuDeadLoop ();
   }
 
-  BuildGuidDataHob (&gUefiOvmfPkgPlatformInfoGuid, &PlatformInfoHob, sizeof (EFI_HOB_PLATFORM_INFO));
+  if (MemDebugLogEnabled ()) {
+    MemDebugLogSetup ();
+  }
 
   //
   // SecFV

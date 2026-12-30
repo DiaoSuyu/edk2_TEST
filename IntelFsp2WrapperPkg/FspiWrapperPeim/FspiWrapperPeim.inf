@@ -41,6 +41,8 @@
   FspWrapperApiLib
   FspWrapperApiTestLib
   FspMeasurementLib
+  PeCoffLib
+  FvLib
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -61,6 +63,7 @@
 
 [Guids]
   gFspHobGuid                           ## CONSUMES ## HOB
+  gFspImageBaseHobGuid                  ## SOMETIMES_PRODUCES ## HOB
   gFspApiPerformanceGuid                ## SOMETIMES_CONSUMES ## GUID
 
 [Sources]

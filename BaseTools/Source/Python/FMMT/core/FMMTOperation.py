@@ -4,6 +4,8 @@
 # Copyright (c) 2021-, Intel Corporation. All rights reserved.<BR>
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
+import copy
+
 from core.FMMTParser import *
 from core.FvHandler import *
 from utils.FvLayoutPrint import *
@@ -65,7 +67,10 @@ def DeleteFfs(inputfile: str, TargetFfs_name: str, outputfile: str, Fv_name: str
     if Fv_name:
         FindNum = len(FmmtParser.WholeFvTree.Findlist)
         for index in range(FindNum-1, -1, -1):
-            if FmmtParser.WholeFvTree.Findlist[index].Parent.key != Fv_name and FmmtParser.WholeFvTree.Findlist[index].Parent.Data.Name != Fv_name:
+            parent = FmmtParser.WholeFvTree.Findlist[index].Parent
+            if parent is None or parent.Data is None:
+                continue
+            if parent.key != Fv_name and parent.Data.Name != Fv_name:
                 FmmtParser.WholeFvTree.Findlist.remove(FmmtParser.WholeFvTree.Findlist[index])
     Status = False
     if FmmtParser.WholeFvTree.Findlist != []:
@@ -152,11 +157,15 @@ def ReplaceFfs(inputfile: str, Ffs_name: str, newffsfile: str, outputfile: str, 
     if Fv_name:
         FindNum = len(FmmtParser.WholeFvTree.Findlist)
         for index in range(FindNum-1, -1, -1):
-            if FmmtParser.WholeFvTree.Findlist[index].Parent.key != Fv_name and FmmtParser.WholeFvTree.Findlist[index].Parent.Data.Name != Fv_name:
+            parent = FmmtParser.WholeFvTree.Findlist[index].Parent
+            if parent is None or parent.Data is None:
+                continue
+            if parent.key != Fv_name and parent.Data.Name != Fv_name:
                 FmmtParser.WholeFvTree.Findlist.remove(FmmtParser.WholeFvTree.Findlist[index])
     if FmmtParser.WholeFvTree.Findlist != []:
         for TargetFfs in FmmtParser.WholeFvTree.Findlist:
-            FfsMod = FvHandler(newFmmtParser.WholeFvTree.Child[0], TargetFfs)
+            NewFfs = copy.deepcopy(newFmmtParser.WholeFvTree.Child[0])
+            FfsMod = FvHandler(NewFfs, TargetFfs)
             Status = FfsMod.ReplaceFfs()
     else:
         logger.error('Target Ffs not found!!!')
@@ -184,7 +193,10 @@ def ExtractFfs(inputfile: str, Ffs_name: str, outputfile: str, Fv_name: str=None
     if Fv_name:
         FindNum = len(FmmtParser.WholeFvTree.Findlist)
         for index in range(FindNum-1, -1, -1):
-            if FmmtParser.WholeFvTree.Findlist[index].Parent.key != Fv_name and FmmtParser.WholeFvTree.Findlist[index].Parent.Data.Name != Fv_name:
+            parent = FmmtParser.WholeFvTree.Findlist[index].Parent
+            if parent is None or parent.Data is None:
+                continue
+            if parent.key != Fv_name and parent.Data.Name != Fv_name:
                 FmmtParser.WholeFvTree.Findlist.remove(FmmtParser.WholeFvTree.Findlist[index])
     if FmmtParser.WholeFvTree.Findlist != []:
         TargetNode = FmmtParser.WholeFvTree.Findlist[0]

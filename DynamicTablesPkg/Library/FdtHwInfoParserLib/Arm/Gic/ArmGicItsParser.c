@@ -1,7 +1,7 @@
 /** @file
   Arm Gic Interrupt Translation Service Parser.
 
-  Copyright (c) 2021, ARM Limited. All rights reserved.<BR>
+  Copyright (c) 2021 - 2026, ARM Limited. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
   @par Reference(s):
@@ -9,10 +9,12 @@
 **/
 
 #include <Library/BaseMemoryLib.h>
+#include <Library/FdtLib.h>
 #include "CmObjectDescUtility.h"
 #include "FdtHwInfoParser.h"
 #include "Arm/Gic/ArmGicDispatcher.h"
 #include "Arm/Gic/ArmGicItsParser.h"
+#include "Arm/Iort/ArmIortParser.h"
 
 /** Parse a Gic compatible interrupt-controller node,
     extracting GicIts information.
@@ -39,10 +41,8 @@ GicItsIntcNodeParser (
   IN  CM_ARM_GIC_ITS_INFO  *GicItsInfo
   )
 {
-  EFI_STATUS   Status;
-  INT32        AddressCells;
-  CONST UINT8  *Data;
-  INT32        DataSize;
+  EFI_STATUS  Status;
+  UINT64      RegionSize;
 
   if ((Fdt == NULL) ||
       (GicItsInfo == NULL))
@@ -51,31 +51,16 @@ GicItsIntcNodeParser (
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = FdtGetParentAddressInfo (Fdt, GicIntcNode, &AddressCells, NULL);
+  Status = FdtGetTranslatedReg (
+             Fdt,
+             GicIntcNode,
+             0,
+             &GicItsInfo->PhysicalBaseAddress,
+             &RegionSize
+             );
   if (EFI_ERROR (Status)) {
     ASSERT (0);
     return Status;
-  }
-
-  // Don't support more than 64 bits and less than 32 bits addresses.
-  if ((AddressCells < 1)  ||
-      (AddressCells > 2))
-  {
-    ASSERT (0);
-    return EFI_ABORTED;
-  }
-
-  Data = fdt_getprop (Fdt, GicIntcNode, "reg", &DataSize);
-  if ((Data == NULL) || (DataSize < (INT32)(AddressCells * sizeof (UINT32)))) {
-    // If error or not enough space.
-    ASSERT (0);
-    return EFI_ABORTED;
-  }
-
-  if (AddressCells == 2) {
-    GicItsInfo->PhysicalBaseAddress = fdt64_to_cpu (*(UINT64 *)Data);
-  } else {
-    GicItsInfo->PhysicalBaseAddress = fdt32_to_cpu (*(UINT32 *)Data);
   }
 
   // Gic Its Id
@@ -91,10 +76,22 @@ GicItsIntcNodeParser (
   This parser expects FdtBranch to be a Gic interrupt-controller node.
   Gic version must be v3 or higher.
   typedef struct CmArmGicItsInfo {
-    UINT32  GicItsId;                         // {Populated}
-    UINT64  PhysicalBaseAddress;              // {Populated}
-    UINT32  ProximityDomain;                  // {default = 0}
+    UINT32           GicItsId;                         // {Populated}
+    UINT64           PhysicalBaseAddress;              // {Populated}
+    UINT32           ProximityDomain;                  // {default = 0}
+    CM_OBJECT_TOKEN  ProximityDomainToken;             // {default = CM_NULL_TOKEN}
   } CM_ARM_GIC_ITS_INFO;
+
+  typedef struct CmArmItsGroupNode {
+    CM_OBJECT_TOKEN    Token;                          // {default = CM_NULL_TOKEN}
+    UINT32             ItsIdCount;                     // {Populated}
+    CM_OBJECT_TOKEN    ItsIdToken;                     // {Populated}
+    UINT32             Identifier;                     // {Populated}
+  } CM_ARM_ITS_GROUP_NODE;
+
+  typedef struct CmArmGicItsIdentifier {
+    UINT32    ItsId;                                   // {Populated}
+  } CM_ARM_ITS_IDENTIFIER;
 
   A parser parses a Device Tree to populate a specific CmObj type. None,
   one or many CmObj can be created by the parser.
@@ -127,6 +124,10 @@ ArmGicItsInfoParser (
   INT32                GicItsNode;
   UINT32               GicItsNodeCount;
   VOID                 *Fdt;
+
+  CM_ARM_ITS_GROUP_NODE  ItsGroupNodeInfo;
+  CM_ARM_ITS_IDENTIFIER  ItsIdentifier;
+  CM_OBJECT_TOKEN        Token;
 
   if (FdtParserHandle == NULL) {
     ASSERT (0);
@@ -173,6 +174,8 @@ ArmGicItsInfoParser (
   GicItsNode = FdtBranch;
   for (Index = 0; Index < GicItsNodeCount; Index++) {
     ZeroMem (&GicItsInfo, sizeof (CM_ARM_GIC_ITS_INFO));
+    ZeroMem (&ItsGroupNodeInfo, sizeof (CM_ARM_ITS_GROUP_NODE));
+    ZeroMem (&ItsIdentifier, sizeof (CM_ARM_ITS_IDENTIFIER));
 
     Status = FdtGetNextPropNodeInBranch (
                Fdt,
@@ -208,6 +211,39 @@ ArmGicItsInfoParser (
                &GicItsInfo,
                sizeof (CM_ARM_GIC_ITS_INFO),
                NULL
+               );
+    if (EFI_ERROR (Status)) {
+      ASSERT (0);
+      return Status;
+    }
+
+    ItsIdentifier.ItsId = Index;
+
+    // Add the CmObj to the Configuration Manager.
+    Status = AddSingleCmObj (
+               FdtParserHandle,
+               CREATE_CM_ARM_OBJECT_ID (EArmObjGicItsIdentifierArray),
+               &ItsIdentifier,
+               sizeof (CM_ARM_ITS_IDENTIFIER),
+               &Token
+               );
+    if (EFI_ERROR (Status)) {
+      ASSERT (0);
+      return Status;
+    }
+
+    ItsGroupNodeInfo.ItsIdCount = 1;
+    ItsGroupNodeInfo.ItsIdToken = Token;
+    ItsGroupNodeInfo.Identifier = GetNextIortIdentifier ();
+
+    // Add the CmObj to the Configuration Manager.
+    // Abstract token allows the IORT parser to link to this object
+    Status = AddSingleCmObjWithToken (
+               FdtParserHandle,
+               CREATE_CM_ARM_OBJECT_ID (EArmObjItsGroup),
+               &ItsGroupNodeInfo,
+               sizeof (CM_ARM_ITS_GROUP_NODE),
+               CM_ABSTRACT_TOKEN_MAKE (ETokenNameSpaceFdtHwInfo, EFdtHwInfoIortObject, FdtGetPhandle (Fdt, GicItsNode))
                );
     if (EFI_ERROR (Status)) {
       ASSERT (0);

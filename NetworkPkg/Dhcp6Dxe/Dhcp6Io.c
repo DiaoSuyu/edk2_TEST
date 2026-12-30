@@ -538,7 +538,9 @@ Dhcp6UpdateIaInfo (
   T1 = 0;
   T2 = 0;
 
-  ASSERT (Instance->Config != NULL);
+  if (Instance->Config == NULL) {
+    return EFI_DEVICE_ERROR;
+  }
 
   // OptionLen is the length of the Options excluding the DHCP header.
   // Length of the EFI_DHCP6_PACKET from the first byte of the Header field to the last
@@ -750,6 +752,13 @@ Dhcp6SeekInnerOptionSafe (
     }
 
     IaInnerLenTmp -= DHCP6_SIZE_OF_COMBINED_IAID_T1_T2;
+
+    //
+    // Verify the declared inner length does not run past the option buffer.
+    //
+    if (IaInnerLenTmp > OptionLen - DHCP6_MIN_SIZE_OF_IA_NA) {
+      return EFI_DEVICE_ERROR;
+    }
   } else if (IaType == Dhcp6OptIata) {
     //
     // Verify the OptionLen is valid.
@@ -769,6 +778,13 @@ Dhcp6SeekInnerOptionSafe (
     }
 
     IaInnerLenTmp -= DHCP6_SIZE_OF_IAID;
+
+    //
+    // Verify the declared inner length does not run past the option buffer.
+    //
+    if (IaInnerLenTmp > OptionLen - DHCP6_MIN_SIZE_OF_IA_TA) {
+      return EFI_DEVICE_ERROR;
+    }
   } else {
     return EFI_DEVICE_ERROR;
   }
@@ -2300,8 +2316,6 @@ Dhcp6HandleReplyMsg (
   ASSERT (Instance->IaCb.Ia != NULL);
   ASSERT (Packet != NULL);
 
-  Status = EFI_SUCCESS;
-
   if (Packet->Dhcp6.Header.MessageType != Dhcp6MsgReply) {
     return EFI_DEVICE_ERROR;
   }
@@ -2309,7 +2323,7 @@ Dhcp6HandleReplyMsg (
   //
   // If the client subsequently receives a valid reply message that includes a
   // rapid commit option since send a solicit with rapid commit option before,
-  // preocess the reply message and discard any reply messages received in
+  // process the reply message and discard any reply messages received in
   // response to the request message.
   // See details in the section-17.1.4 of rfc-3315.
   //
@@ -3070,6 +3084,11 @@ Dhcp6ReceivePacket (
       TxCb = NET_LIST_USER_STRUCT (Entry2, DHCP6_TX_CB, Link);
 
       if (Packet->Dhcp6.Header.TransactionId == TxCb->Xid) {
+        if (TxCb->TxPacket == NULL) {
+          ASSERT (TxCb->TxPacket != NULL);
+          continue;
+        }
+
         //
         // Find the corresponding packet in tx list, and check it whether belongs
         // to stateful exchange process.
@@ -3173,7 +3192,7 @@ Dhcp6LinkMovDetect (
 
   Instance->MediaPresent = Snp->Mode->MediaPresent;
   //
-  // Media transimit Unpresent to Present means new link movement is detected.
+  // A media transition from Unpresent to Present indicates a new link.
   //
   if (!MediaPresent && Instance->MediaPresent) {
     return TRUE;

@@ -24,12 +24,18 @@
 #
 ##
 
+merge_queue:
+  max_parallel_checks: 1
+  queue_controls_comment: false
+
 queue_rules:
   - name: default
     queue_conditions:
       - base~=(^main|^master|^stable/)
       - label=push
     merge_method: rebase
+    update_bot_account: tianocore-issues
+    update_method: merge
 
 pull_request_rules:
   - name: Automatically merge a PR when all required checks pass and 'push' label is present
@@ -47,3 +53,7 @@ pull_request_rules:
     actions:
       comment:
         message: PR can not be merged due to conflict.  Please rebase and resubmit
+
+merge_protections_settings:
+  reporting_method: check-runs
+

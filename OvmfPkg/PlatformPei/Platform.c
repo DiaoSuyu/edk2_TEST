@@ -221,6 +221,10 @@ ReserveEmuVariableNvStore (
   EFI_PHYSICAL_ADDRESS  VariableStore;
   RETURN_STATUS         PcdStatus;
 
+  if (FeaturePcdGet (PcdQemuVarsRequire)) {
+    return;
+  }
+
   VariableStore = (EFI_PHYSICAL_ADDRESS)(UINTN)PlatformReserveEmuVariableNvStore ();
   PcdStatus     = PcdSet64S (PcdEmuVariableNvStoreReserved, VariableStore);
 
@@ -290,62 +294,12 @@ BuildPlatformInfoHob (
   return (EFI_HOB_PLATFORM_INFO *)GET_GUID_HOB_DATA (GuidHob);
 }
 
-/**
-  Perform Platform PEI initialization.
-
-  @param  FileHandle      Handle of the file being invoked.
-  @param  PeiServices     Describes the list of possible PEI Services.
-
-  @return EFI_SUCCESS     The PEIM initialized successfully.
-
-**/
-EFI_STATUS
-EFIAPI
-InitializePlatform (
-  IN       EFI_PEI_FILE_HANDLE  FileHandle,
-  IN CONST EFI_PEI_SERVICES     **PeiServices
+VOID
+CompleteInitialization (
+  IN EFI_HOB_PLATFORM_INFO   *PlatformInfoHob,
+  IN CONST EFI_PEI_SERVICES  **PeiServices
   )
 {
-  EFI_HOB_PLATFORM_INFO  *PlatformInfoHob;
-  EFI_STATUS             Status;
-
-  DEBUG ((DEBUG_INFO, "Platform PEIM Loaded\n"));
-  PlatformInfoHob = BuildPlatformInfoHob ();
-
-  if (TdIsEnabled ()) {
-    TdxHelperBuildGuidHobForTdxMeasurement ();
-  }
-
-  PlatformInfoHob->SmmSmramRequire     = FeaturePcdGet (PcdSmmSmramRequire);
-  PlatformInfoHob->SevEsIsEnabled      = MemEncryptSevEsIsEnabled ();
-  PlatformInfoHob->PcdPciMmio64Size    = PcdGet64 (PcdPciMmio64Size);
-  PlatformInfoHob->DefaultMaxCpuNumber = PcdGet32 (PcdCpuMaxLogicalProcessorNumber);
-
-  PlatformDebugDumpCmos ();
-
-  if (QemuFwCfgS3Enabled ()) {
-    DEBUG ((DEBUG_INFO, "S3 support was detected on QEMU\n"));
-    PlatformInfoHob->S3Supported = TRUE;
-    Status                       = PcdSetBoolS (PcdAcpiS3Enable, TRUE);
-    ASSERT_EFI_ERROR (Status);
-  }
-
-  BootModeInitialization (PlatformInfoHob);
-
-  //
-  // Query Host Bridge DID
-  //
-  PlatformInfoHob->HostBridgeDevId = PciRead16 (OVMF_HOSTBRIDGE_DID);
-  AddressWidthInitialization (PlatformInfoHob);
-
-  MaxCpuCountInitialization (PlatformInfoHob);
-
-  if (PlatformInfoHob->SmmSmramRequire) {
-    Q35BoardVerification (PlatformInfoHob);
-    Q35TsegMbytesInitialization (PlatformInfoHob);
-    Q35SmramAtDefaultSmbaseInitialization (PlatformInfoHob);
-  }
-
   PublishPeiMemory (PlatformInfoHob);
 
   PlatformQemuUc32BaseInitialization (PlatformInfoHob);
@@ -354,7 +308,6 @@ InitializePlatform (
 
   if (PlatformInfoHob->BootMode != BOOT_ON_S3_RESUME) {
     PeiFvInitialization (PlatformInfoHob);
-    MemTypeInfoInitialization (PlatformInfoHob);
     MemMapInitialization (PlatformInfoHob);
     NoexecDxeInitialization (PlatformInfoHob);
   }
@@ -383,6 +336,82 @@ InitializePlatform (
       ReserveEmuVariableNvStore ();
     }
   }
+}
+
+/**
+  Perform Platform PEI initialization.
+
+  @param  FileHandle      Handle of the file being invoked.
+  @param  PeiServices     Describes the list of possible PEI Services.
+
+  @return EFI_SUCCESS     The PEIM initialized successfully.
+
+**/
+EFI_STATUS
+EFIAPI
+InitializePlatform (
+  IN       EFI_PEI_FILE_HANDLE  FileHandle,
+  IN CONST EFI_PEI_SERVICES     **PeiServices
+  )
+{
+  EFI_HOB_PLATFORM_INFO  *PlatformInfoHob;
+  EFI_STATUS             Status;
+
+  DEBUG ((DEBUG_INFO, "Platform PEIM Loaded\n"));
+  PlatformInfoHob = BuildPlatformInfoHob ();
+
+  if (TdIsEnabled ()) {
+    TdxHelperBuildGuidHobForTdxMeasurement ();
+  }
+
+  if (RETURN_ERROR (QemuFwCfgInitCache (PlatformInfoHob))) {
+    DEBUG ((DEBUG_ERROR, "QemuFwCfgInitCache failed !\n"));
+  }
+
+  PlatformInfoHob->SmmSmramRequire     = FeaturePcdGet (PcdSmmSmramRequire);
+  PlatformInfoHob->SevEsIsEnabled      = MemEncryptSevEsIsEnabled ();
+  PlatformInfoHob->PcdPciMmio64Size    = PcdGet64 (PcdPciMmio64Size);
+  PlatformInfoHob->DefaultMaxCpuNumber = PcdGet32 (PcdCpuMaxLogicalProcessorNumber);
+
+  PlatformDebugDumpCmos ();
+
+  if (!TdIsEnabled () &&
+      !PlatformInfoHob->SevEsIsEnabled &&
+      QemuFwCfgS3Enabled ())
+  {
+    DEBUG ((DEBUG_INFO, "S3 support was detected on QEMU\n"));
+    PlatformInfoHob->S3Supported = TRUE;
+    Status                       = PcdSetBoolS (PcdAcpiS3Enable, TRUE);
+    ASSERT_EFI_ERROR (Status);
+  }
+
+  BootModeInitialization (PlatformInfoHob);
+
+  //
+  // Query Host Bridge DID
+  //
+  PlatformInfoHob->HostBridgeDevId = PciRead16 (OVMF_HOSTBRIDGE_DID);
+  AddressWidthInitialization (PlatformInfoHob);
+
+  MaxCpuCountInitialization (PlatformInfoHob);
+
+  if (PlatformInfoHob->SmmSmramRequire) {
+    Q35BoardVerification (PlatformInfoHob);
+    Q35TsegMbytesInitialization (PlatformInfoHob);
+    Q35SmramAtDefaultSmbaseInitialization (PlatformInfoHob);
+  }
+
+  if (PlatformInfoHob->BootMode != BOOT_ON_S3_RESUME) {
+    Status = MemTypeInfoInitialization (PlatformInfoHob);
+    if (EFI_ERROR (Status)) {
+      // Failing here is okay, it just means that the variable read PPI wasn't found, so
+      // we need to return EFI_SUCCESS here and let the dispatcher dispatch the variable PEIM first
+      // and then we'll get called back to finish initialization.
+      return EFI_SUCCESS;
+    }
+  }
+
+  CompleteInitialization (PlatformInfoHob, PeiServices);
 
   return EFI_SUCCESS;
 }

@@ -255,7 +255,7 @@ Exit:
 }
 
 /**
-  Retreive the unicode string of the AKM Suite list of a profile.
+  Retrieve the unicode string of the AKM Suite list of a profile.
   The caller is responsible for freeing the string with FreePool().
 
   @param[in]  Profile           The network profile contains a AKM suite list.
@@ -268,7 +268,7 @@ WifiMgrGetStrAKMList (
   IN  WIFI_MGR_NETWORK_PROFILE  *Profile
   )
 {
-  UINT8   Index;
+  UINT16  Index;
   UINT16  AKMSuiteCount;
   CHAR16  *AKMListDisplay;
   UINTN   Length;
@@ -314,7 +314,7 @@ Exit:
 }
 
 /**
-  Retreive the unicode string of the Cipher Suite list of a profile.
+  Retrieve the unicode string of the Cipher Suite list of a profile.
   The caller is responsible for freeing the string with FreePool().
 
   @param[in]  Profile           The network profile contains a Cipher suite list.
@@ -327,7 +327,7 @@ WifiMgrGetStrCipherList (
   IN  WIFI_MGR_NETWORK_PROFILE  *Profile
   )
 {
-  UINT8   Index;
+  UINT16  Index;
   UINT16  CipherSuiteCount;
   CHAR16  *CipherListDisplay;
 
@@ -390,7 +390,6 @@ WifiMgrRefreshNetworkList (
 {
   EFI_STATUS                Status;
   EFI_TPL                   OldTpl;
-  UINT32                    AvailableCount;
   EFI_STRING_ID             PortPromptToken;
   EFI_STRING_ID             PortTextToken;
   EFI_STRING_ID             PortHelpToken;
@@ -418,7 +417,6 @@ WifiMgrRefreshNetworkList (
   }
 
   OldTpl            = gBS->RaiseTPL (TPL_CALLBACK);
-  AvailableCount    = 0;
   PortStringSize    = sizeof (PortString);
   ConnectedProfile  = NULL;
   AKMListDisplay    = NULL;
@@ -433,7 +431,6 @@ WifiMgrRefreshNetworkList (
         Private->CurrentNic->CurrentOperateNetwork->IsAvailable)
     {
       Profile = Private->CurrentNic->CurrentOperateNetwork;
-      AvailableCount++;
 
       AKMListDisplay = WifiMgrGetStrAKMList (Profile);
       if (AKMListDisplay == NULL) {
@@ -509,8 +506,6 @@ WifiMgrRefreshNetworkList (
     }
 
     if (Profile->IsAvailable && Profile->CipherSuiteSupported) {
-      AvailableCount++;
-
       AKMListDisplay = WifiMgrGetStrAKMList (Profile);
       if (AKMListDisplay == NULL) {
         Status = EFI_OUT_OF_RESOURCES;
@@ -598,8 +593,6 @@ WifiMgrRefreshNetworkList (
     }
 
     if (Profile->IsAvailable && !Profile->CipherSuiteSupported) {
-      AvailableCount++;
-
       AKMListDisplay = WifiMgrGetStrAKMList (Profile);
       if (AKMListDisplay == NULL) {
         Status = EFI_OUT_OF_RESOURCES;
@@ -1489,6 +1482,7 @@ WifiMgrDxeHiiConfigAccessCallback (
   } else if (Action == EFI_BROWSER_ACTION_FORM_CLOSE) {
     switch (QuestionId) {
       case KEY_EAP_ENROLL_CERT_FROM_FILE:
+      case KEY_EAP_ENROLL_PRIVATE_KEY_FROM_FILE:
       case KEY_REFRESH_NETWORK_LIST:
 
         if (Private->CurrentNic->UserSelectedProfile == NULL) {
@@ -1558,6 +1552,11 @@ WifiMgrDxeHiiConfigAccessCallback (
         // User triggered a scan process.
         //
         Private->CurrentNic->OneTimeScanRequest = TRUE;
+        Status                                  = WifiMgrStartScan (Private->CurrentNic);
+        if (EFI_ERROR (Status)) {
+          DEBUG ((DEBUG_WARN, "[WiFi Connection Manager] Error: Failed in start scan for network list with status %r", Status));
+        }
+
         break;
 
       case KEY_PASSWORD_CONNECT_NETWORK:
@@ -1660,6 +1659,12 @@ WifiMgrDxeHiiConfigAccessCallback (
           //
           Private->CurrentNic->OneTimeDisconnectRequest    = TRUE;
           Private->CurrentNic->HasDisconnectPendingNetwork = TRUE;
+        }
+
+        Status = gBS->SetTimer (Private->CurrentNic->TickTimer, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (500));
+        if (EFI_ERROR (Status)) {
+          DEBUG ((DEBUG_WARN, "[WiFi Connection Manager] Error: Failed to set timer for connect action!"));
+          gBS->SetTimer (Private->CurrentNic->TickTimer, TimerCancel, 0);
         }
 
         break;
@@ -1913,6 +1918,12 @@ WifiMgrDxeHiiConfigAccessCallback (
           }
         }
 
+        Status = gBS->SetTimer (Private->CurrentNic->TickTimer, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (500));
+        if (EFI_ERROR (Status)) {
+          DEBUG ((DEBUG_WARN, "[WiFi Connection Manager] Error: Failed to set timer for connect action!"));
+          gBS->SetTimer (Private->CurrentNic->TickTimer, TimerCancel, 0);
+        }
+
         break;
     }
   } else if (Action == EFI_BROWSER_ACTION_CHANGED) {
@@ -1967,7 +1978,7 @@ WifiMgrDxeHiiConfigAccessCallback (
   @retval EFI_SUCCESS             The configuration form is initialized.
   @retval EFI_OUT_OF_RESOURCES    Failed to allocate memory.
   @retval EFI_INVALID_PARAMETER   Any input parameter is invalid.
-  @retval Other Erros             Returned Errors when installing protocols.
+  @retval Other Errors            Returned Errors when installing protocols.
 
 **/
 EFI_STATUS
@@ -2037,7 +2048,7 @@ WifiMgrDxeConfigFormInit (
 
   @retval EFI_SUCCESS             The configuration form is unloaded successfully.
   @retval EFI_INVALID_PARAMETER   Any input parameter is invalid.
-  @retval Other Errors            Returned Erros when uninstalling protocols.
+  @retval Other Errors            Returned Errors when uninstalling protocols.
 
 **/
 EFI_STATUS

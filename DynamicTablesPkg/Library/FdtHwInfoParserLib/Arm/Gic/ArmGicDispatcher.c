@@ -1,7 +1,7 @@
 /** @file
   Arm Gic dispatcher.
 
-  Copyright (c) 2021, ARM Limited. All rights reserved.<BR>
+  Copyright (c) 2021 - 2026, ARM Limited. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
   @par Reference(s):
@@ -9,6 +9,7 @@
   - linux/Documentation/devicetree/bindings/interrupt-controller/arm,gic-v3.yaml
 **/
 
+#include <Library/FdtLib.h>
 #include "FdtHwInfoParser.h"
 #include "Arm/Gic/ArmGicCParser.h"
 #include "Arm/Gic/ArmGicDispatcher.h"
@@ -131,13 +132,13 @@ ArmGicDispatcher (
   Fdt = FdtParserHandle->Fdt;
 
   // The "cpus" node resides at the root of the DT. Fetch it.
-  CpusNode = fdt_path_offset (Fdt, "/cpus");
+  CpusNode = FdtPathOffset (Fdt, "/cpus");
   if (CpusNode < 0) {
     return EFI_NOT_FOUND;
   }
 
   // Get the interrupt-controller node associated to the "cpus" node.
-  Status = FdtGetIntcParentNode (Fdt, CpusNode, &IntcNode);
+  Status = FdtGetIntControllerNode (Fdt, CpusNode, &IntcNode);
   if (EFI_ERROR (Status)) {
     ASSERT (0);
     if (Status == EFI_NOT_FOUND) {
@@ -152,6 +153,13 @@ ArmGicDispatcher (
   if (EFI_ERROR (Status)) {
     ASSERT (0);
     return Status;
+  }
+
+  // PPI partitions are not supported.
+  if (FdtSubnodeOffset (Fdt, IntcNode, "ppi-partitions") >= 0) {
+    DEBUG ((DEBUG_ERROR, "%a: PPI partitions are not supported\n", __func__));
+    ASSERT (0);
+    return EFI_UNSUPPORTED;
   }
 
   // Parse the GicC information.

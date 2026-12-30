@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_WIFI_MGR_HII_CONFIG_ACCESS__
-#define __EFI_WIFI_MGR_HII_CONFIG_ACCESS__
+#pragma once
 
 /**
   Update connection message on connect configuration page, and trigger related form refresh.
@@ -198,7 +197,7 @@ WifiMgrDxeHiiConfigAccessCallback (
 
   @retval EFI_SUCCESS             The configuration form is initialized.
   @retval EFI_OUT_OF_RESOURCES    Failed to allocate memory.
-  @retval Other Erros             Returned errors when installing protocols.
+  @retval Other Errors            Returned errors when installing protocols.
 
 **/
 EFI_STATUS
@@ -212,7 +211,7 @@ WifiMgrDxeConfigFormInit (
   @param[in]  Private      The pointer to the global private data structure.
 
   @retval EFI_SUCCESS      The configuration form is unloaded successfully.
-  @retval Other Errors     Returned Erros when uninstalling protocols.
+  @retval Other Errors     Returned Errors when uninstalling protocols.
 
 **/
 EFI_STATUS
@@ -237,5 +236,3 @@ WifiMgrRefreshNetworkList (
   IN    WIFI_MGR_PRIVATE_DATA    *Private,
   OUT   WIFI_MANAGER_IFR_NVDATA  *IfrNvData
   );
-
-#endif

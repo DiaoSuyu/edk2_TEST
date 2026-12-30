@@ -259,7 +259,12 @@ DxeMain (
   ASSERT_EFI_ERROR (Status);
 
   //
-  // Setup Stack Guard
+  // Setup Exception Stack
+  //
+  // This only runs on the BSP, and loads TR, which cannot be undone and is
+  // inherited by the OS loader. The Windows Server 2016 hypervisor (Hyper-V /
+  // Credential Guard) fails to launch if TR != 0 at handoff, so only do this
+  // if stack guard is enabled.
   //
   if (PcdGetBool (PcdCpuStackGuard)) {
     Status = InitializeSeparateExceptionStacks (NULL, NULL);

@@ -137,27 +137,6 @@ CreateDeviceMeasurementContext (
 }
 
 /**
-  This function dumps data.
-
-  @param[in]  Data             A pointer to Data.
-  @param[in]  Size             The size of Data.
-
-**/
-VOID
-EFIAPI
-InternalDumpData (
-  CONST UINT8  *Data,
-  UINTN        Size
-  )
-{
-  UINTN  Index;
-
-  for (Index = 0; Index < Size; Index++) {
-    DEBUG ((DEBUG_INFO, "%02x ", (UINTN)Data[Index]));
-  }
-}
-
-/**
   This function extend the PCI digest from the DvSec register.
 
   @param[in]  SpdmDeviceContext       The SPDM context for the device.
@@ -209,9 +188,9 @@ ExtendMeasurement (
 
   EventLog = NULL;
   ZeroMem (&Parameter, sizeof (Parameter));
-  Parameter.location = SpdmDataLocationConnection;
+  Parameter.location = LIBSPDM_DATA_LOCATION_CONNECTION;
   DataSize           = sizeof (MeasurementHashAlgo);
-  Status             = SpdmGetData (SpdmContext, SpdmDataMeasurementHashAlgo, &Parameter, &MeasurementHashAlgo, &DataSize);
+  Status             = SpdmGetData (SpdmContext, LIBSPDM_DATA_MEASUREMENT_HASH_ALGO, &Parameter, &MeasurementHashAlgo, &DataSize);
   ASSERT_EFI_ERROR (Status);
 
   if (MeasurementRecord != NULL) {
@@ -227,9 +206,7 @@ ExtendMeasurement (
     DEBUG ((DEBUG_INFO, "SpdmMeasurementBlockDmtfHeader\n"));
     DEBUG ((DEBUG_INFO, "  DMTFSpecMeasurementValueType - 0x%02x\n", SpdmMeasurementBlockDmtfHeader->DMTFSpecMeasurementValueType));
     DEBUG ((DEBUG_INFO, "  DMTFSpecMeasurementValueSize - 0x%04x\n", SpdmMeasurementBlockDmtfHeader->DMTFSpecMeasurementValueSize));
-    DEBUG ((DEBUG_INFO, "Measurement - "));
-    InternalDumpData (Digest, DigestSize);
-    DEBUG ((DEBUG_INFO, "\n"));
+    DUMP_HEX (DEBUG_INFO, 0, Digest, DigestSize, "Measurement - ");
     if (MeasurementRecordLength <= sizeof (SPDM_MEASUREMENT_BLOCK_COMMON_HEADER) + sizeof (SPDM_MEASUREMENT_BLOCK_DMTF_HEADER)) {
       SecurityState->MeasurementState = EDKII_DEVICE_SECURITY_STATE_ERROR_MEASUREMENT_AUTH_FAILURE;
       return EFI_SECURITY_VIOLATION;
@@ -492,7 +469,7 @@ Exit:
 
   @param[in]  SpdmDeviceContext            The SPDM context for the device.
   @param[in]  SlotId                       The number of slot id of the certificate.
-  @param[out] SecurityState                A poniter to security state of the requester.
+  @param[out] SecurityState                A pointer to security state of the requester.
 
   @retval EFI_SUCCESS            Operation completed successfully.
   @retval EFI_OUT_OF_RESOURCES   Out of memory.
@@ -531,9 +508,9 @@ DoDeviceMeasurement (
   SpdmContext = SpdmDeviceContext->SpdmContext;
 
   ZeroMem (&Parameter, sizeof (Parameter));
-  Parameter.location = SpdmDataLocationConnection;
+  Parameter.location = LIBSPDM_DATA_LOCATION_CONNECTION;
   DataSize           = sizeof (CapabilityFlags);
-  SpdmGetData (SpdmContext, SpdmDataCapabilityFlags, &Parameter, &CapabilityFlags, &DataSize);
+  SpdmGetData (SpdmContext, LIBSPDM_DATA_CAPABILITY_FLAGS, &Parameter, &CapabilityFlags, &DataSize);
 
   if ((CapabilityFlags & SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_MEAS_CAP_SIG) == 0) {
     AuthState                       = TCG_DEVICE_SECURITY_EVENT_DATA_DEVICE_AUTH_STATE_FAIL_NO_SIG;

@@ -21,16 +21,19 @@
 [Packages]
   ArmPkg/ArmPkg.dec
   ArmVirtPkg/ArmVirtPkg.dec
-  EmbeddedPkg/EmbeddedPkg.dec
   MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
   SecurityPkg/SecurityPkg.dec
+  UefiCpuPkg/UefiCpuPkg.dec
 
 [FeaturePcd]
   gArmVirtTokenSpaceGuid.PcdTpm2SupportEnabled
 
 [LibraryClasses]
+  ArmCcaInitPeiLib
+  ArmMmuLib
+  BaseLib
   BaseMemoryLib
   DebugLib
   HobLib
@@ -38,9 +41,11 @@
   FdtSerialPortAddressLib
   PcdLib
   PeiServicesLib
+  QemuFwCfgSimpleParserLib
 
 [FixedPcd]
   gArmTokenSpaceGuid.PcdFvSize
+  gArmVirtTokenSpaceGuid.PcdSerialDebugPrintErrorLevel
   gUefiOvmfPkgTokenSpaceGuid.PcdDeviceTreeAllocationPadding
 
 [Pcd]
@@ -53,6 +58,7 @@
   gPeiTpmInitializationDonePpiGuid                            ## SOMETIMES_PRODUCES
 
 [Guids]
+  gArmMpCoreInfoGuid
   gEarlyPL011BaseAddressGuid
   gFdtHobGuid
 

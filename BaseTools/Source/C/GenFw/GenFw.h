@@ -1,5 +1,6 @@
 /** @file
-Header file for GenFw
+GenFw action definitions and function prototypes shared by GenFw and its
+ELF converter.
 
 Copyright (c) 2010 - 2018, Intel Corporation. All rights reserved.<BR>
 
@@ -7,8 +8,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _GEN_FW_H_
-#define _GEN_FW_H_
+#pragma once
 
 //
 // Action for this tool.
@@ -43,8 +43,6 @@ IsElfHeader (
 
 BOOLEAN
 ConvertElf (
-  UINT8  **FileBuffer,
-  UINT32 *FileLength
+  UINT8   **FileBuffer,
+  UINT32  *FileLength
   );
-
-#endif

@@ -134,9 +134,15 @@ PeiDelayedDispatchRegister (
   }
 
   // Check for available entry slots
-  ASSERT (DelayedDispatchTable->Count <= DELAYED_DISPATCH_MAX_ENTRIES);
-  if (DelayedDispatchTable->Count == DELAYED_DISPATCH_MAX_ENTRIES) {
-    DEBUG ((DEBUG_ERROR, "%a Too many entries requested\n", __func__));
+  if (DelayedDispatchTable->Count >= PcdGet32 (PcdDelayedDispatchMaxEntries)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "%a DelayedDispatchTable->Count = %d. PcdDelayedDispatchMaxEntries (%d) is too small.\n",
+      __func__,
+      DelayedDispatchTable->Count,
+      PcdGet32 (PcdDelayedDispatchMaxEntries)
+      ));
+    ASSERT (DelayedDispatchTable->Count < PcdGet32 (PcdDelayedDispatchMaxEntries));
     Status = EFI_OUT_OF_RESOURCES;
     goto Exit;
   }
@@ -442,7 +448,11 @@ DiscoverPeimsAndOrderWithApriori (
         TempFileHandles = AllocatePool (
                             sizeof (EFI_PEI_FILE_HANDLE) * (Private->TempPeimCount + TEMP_FILE_GROWTH_STEP)
                             );
-        ASSERT (TempFileHandles != NULL);
+        if (TempFileHandles == NULL) {
+          ASSERT (TempFileHandles != NULL);
+          return;
+        }
+
         CopyMem (
           TempFileHandles,
           Private->TempFileHandles,
@@ -452,7 +462,11 @@ DiscoverPeimsAndOrderWithApriori (
         TempFileGuid             = AllocatePool (
                                      sizeof (EFI_GUID) * (Private->TempPeimCount + TEMP_FILE_GROWTH_STEP)
                                      );
-        ASSERT (TempFileGuid != NULL);
+        if (TempFileGuid == NULL) {
+          ASSERT (TempFileGuid != NULL);
+          return;
+        }
+
         CopyMem (
           TempFileGuid,
           Private->TempFileGuid,
@@ -628,6 +642,43 @@ PeiLoadFixAddressIsMemoryRangeAvailable (
 }
 
 /**
+  Builds a Resource Descriptor HOB that matches the version of an existing HOB.
+
+  @param ResourceHob        The Resource Descriptor HOB whose version and
+                            Descriptor2-specific fields should be preserved.
+  @param ResourceAttribute  The resource attributes or capabilities.
+  @param PhysicalStart      The physical start address of the resource.
+  @param ResourceLength     The resource length in bytes.
+**/
+static
+VOID
+BuildResourceDescriptorHobFromHob (
+  IN EFI_PEI_HOB_POINTERS         ResourceHob,
+  IN EFI_RESOURCE_ATTRIBUTE_TYPE  ResourceAttribute,
+  IN EFI_PHYSICAL_ADDRESS         PhysicalStart,
+  IN UINT64                       ResourceLength
+  )
+{
+  if (GET_HOB_TYPE (ResourceHob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR2) {
+    BuildResourceDescriptor2Hob (
+      ResourceHob.ResourceDescriptor2->ResourceType,
+      ResourceAttribute,
+      PhysicalStart,
+      ResourceLength,
+      ResourceHob.ResourceDescriptor2->ResourceMemoryAttributes,
+      &ResourceHob.ResourceDescriptor2->Owner
+      );
+  } else {
+    BuildResourceDescriptorHob (
+      ResourceHob.ResourceDescriptor2->ResourceType,
+      ResourceAttribute,
+      PhysicalStart,
+      ResourceLength
+      );
+  }
+}
+
+/**
   Hook function for Loading Module at Fixed Address feature
 
   This function should only be invoked when Loading Module at Fixed Address(LMFA) feature is enabled. When feature is
@@ -643,30 +694,24 @@ PeiLoadFixAddressHook (
   IN PEI_CORE_INSTANCE  *PrivateData
   )
 {
-  EFI_PHYSICAL_ADDRESS         TopLoadingAddress;
-  UINT64                       PeiMemorySize;
-  UINT64                       TotalReservedMemorySize;
-  UINT64                       MemoryRangeEnd;
-  EFI_PHYSICAL_ADDRESS         HighAddress;
-  EFI_HOB_RESOURCE_DESCRIPTOR  *ResourceHob;
-  EFI_HOB_RESOURCE_DESCRIPTOR  *NextResourceHob;
-  EFI_HOB_RESOURCE_DESCRIPTOR  *CurrentResourceHob;
-  EFI_PEI_HOB_POINTERS         CurrentHob;
-  EFI_PEI_HOB_POINTERS         Hob;
-  EFI_PEI_HOB_POINTERS         NextHob;
-  EFI_HOB_MEMORY_ALLOCATION    *MemoryHob;
+  EFI_PHYSICAL_ADDRESS       TopLoadingAddress;
+  UINT64                     PeiMemorySize;
+  UINT64                     TotalReservedMemorySize;
+  UINT64                     MemoryRangeEnd;
+  EFI_PHYSICAL_ADDRESS       HighAddress;
+  EFI_PEI_HOB_POINTERS       CurrentResourceHob;
+  EFI_PEI_HOB_POINTERS       Hob;
+  EFI_PEI_HOB_POINTERS       NextHob;
+  EFI_HOB_MEMORY_ALLOCATION  *MemoryHob;
 
   //
   // Initialize Local Variables
   //
-  CurrentResourceHob = NULL;
-  ResourceHob        = NULL;
-  NextResourceHob    = NULL;
-  HighAddress        = 0;
-  TopLoadingAddress  = 0;
-  MemoryRangeEnd     = 0;
-  CurrentHob.Raw     = PrivateData->HobList.Raw;
-  PeiMemorySize      = PrivateData->PhysicalMemoryLength;
+  CurrentResourceHob.Raw = NULL;
+  HighAddress            = 0;
+  TopLoadingAddress      = 0;
+  MemoryRangeEnd         = 0;
+  PeiMemorySize          = PrivateData->PhysicalMemoryLength;
   //
   // The top reserved memory include 3 parts: the topest range is for DXE core initialization with the size  MINIMUM_INITIAL_MEMORY_SIZE
   // then RuntimeCodePage range and Boot time code range.
@@ -689,13 +734,12 @@ PeiLoadFixAddressHook (
     //
     // See if this is a resource descriptor HOB
     //
-    if (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-      ResourceHob = Hob.ResourceDescriptor;
+    if (IS_RESOURCE_DESCRIPTOR_HOB (Hob)) {
       //
       // If range described in this HOB is not system memory or higher than MAX_ADDRESS, ignored.
       //
-      if ((ResourceHob->ResourceType != EFI_RESOURCE_SYSTEM_MEMORY) ||
-          (ResourceHob->PhysicalStart + ResourceHob->ResourceLength > MAX_ADDRESS))
+      if ((Hob.ResourceDescriptor2->ResourceType != EFI_RESOURCE_SYSTEM_MEMORY) ||
+          (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength > MAX_ADDRESS))
       {
         continue;
       }
@@ -708,32 +752,33 @@ PeiLoadFixAddressHook (
         //
         // See if this is a resource descriptor HOB
         //
-        if (GET_HOB_TYPE (NextHob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-          NextResourceHob = NextHob.ResourceDescriptor;
+        if (IS_RESOURCE_DESCRIPTOR_HOB (NextHob)) {
           //
           // test if range described in this NextResourceHob is system memory and have the same attribute.
           // Note: Here is a assumption that system memory should always be healthy even without test.
           //
-          if ((NextResourceHob->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
-              (((NextResourceHob->ResourceAttribute^ResourceHob->ResourceAttribute) & (~EFI_RESOURCE_ATTRIBUTE_TESTED)) == 0))
+          if ((NextHob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+              (((NextHob.ResourceDescriptor2->ResourceCapabilities^Hob.ResourceDescriptor2->ResourceCapabilities) & (~EFI_RESOURCE_ATTRIBUTE_TESTED)) == 0))
           {
             //
             // See if the memory range described in ResourceHob and NextResourceHob is adjacent
             //
-            if (((ResourceHob->PhysicalStart <= NextResourceHob->PhysicalStart) &&
-                 (ResourceHob->PhysicalStart + ResourceHob->ResourceLength >= NextResourceHob->PhysicalStart)) ||
-                ((ResourceHob->PhysicalStart >= NextResourceHob->PhysicalStart) &&
-                 (ResourceHob->PhysicalStart <= NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength)))
+            if (((Hob.ResourceDescriptor2->PhysicalStart <= NextHob.ResourceDescriptor2->PhysicalStart) &&
+                 (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength >= NextHob.ResourceDescriptor2->PhysicalStart)) ||
+                ((Hob.ResourceDescriptor2->PhysicalStart >= NextHob.ResourceDescriptor2->PhysicalStart) &&
+                 (Hob.ResourceDescriptor2->PhysicalStart <= NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength)))
             {
-              MemoryRangeEnd = ((ResourceHob->PhysicalStart + ResourceHob->ResourceLength) > (NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength)) ?
-                               (ResourceHob->PhysicalStart + ResourceHob->ResourceLength) : (NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength);
+              MemoryRangeEnd = MAX (
+                                 Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength,
+                                 NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength
+                                 );
+              Hob.ResourceDescriptor2->PhysicalStart = MIN (
+                                                         Hob.ResourceDescriptor2->PhysicalStart,
+                                                         NextHob.ResourceDescriptor2->PhysicalStart
+                                                         );
+              Hob.ResourceDescriptor2->ResourceLength       = MemoryRangeEnd - Hob.ResourceDescriptor2->PhysicalStart;
+              Hob.ResourceDescriptor2->ResourceCapabilities = Hob.ResourceDescriptor2->ResourceCapabilities & (~EFI_RESOURCE_ATTRIBUTE_TESTED);
 
-              ResourceHob->PhysicalStart = (ResourceHob->PhysicalStart < NextResourceHob->PhysicalStart) ?
-                                           ResourceHob->PhysicalStart : NextResourceHob->PhysicalStart;
-
-              ResourceHob->ResourceLength = (MemoryRangeEnd - ResourceHob->PhysicalStart);
-
-              ResourceHob->ResourceAttribute = ResourceHob->ResourceAttribute & (~EFI_RESOURCE_ATTRIBUTE_TESTED);
               //
               // Delete the NextResourceHob by marking it as unused.
               //
@@ -759,44 +804,50 @@ PeiLoadFixAddressHook (
         //
         // See if this is a resource descriptor HOB
         //
-        if (GET_HOB_TYPE (NextHob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-          NextResourceHob = NextHob.ResourceDescriptor;
+        if (IS_RESOURCE_DESCRIPTOR_HOB (NextHob)) {
           //
           // If range described in this HOB is not system memory or higher than MAX_ADDRESS, ignored.
           //
-          if ((NextResourceHob->ResourceType != EFI_RESOURCE_SYSTEM_MEMORY) || (NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength > MAX_ADDRESS)) {
+          if ((NextHob.ResourceDescriptor2->ResourceType != EFI_RESOURCE_SYSTEM_MEMORY) ||
+              (NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength > MAX_ADDRESS))
+          {
             continue;
           }
 
           //
           // If the range describe in memory allocation HOB belongs to the memory range described by the resource HOB
           //
-          if ((MemoryHob->AllocDescriptor.MemoryBaseAddress >= NextResourceHob->PhysicalStart) &&
-              (MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength <= NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength))
+          if ((MemoryHob->AllocDescriptor.MemoryBaseAddress >= NextHob.ResourceDescriptor2->PhysicalStart) &&
+              (MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength <=
+               NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength))
           {
             //
             // Build separate resource HOB for this allocated range
             //
-            if (MemoryHob->AllocDescriptor.MemoryBaseAddress > NextResourceHob->PhysicalStart) {
-              BuildResourceDescriptorHob (
-                EFI_RESOURCE_SYSTEM_MEMORY,
-                NextResourceHob->ResourceAttribute,
-                NextResourceHob->PhysicalStart,
-                (MemoryHob->AllocDescriptor.MemoryBaseAddress - NextResourceHob->PhysicalStart)
+            if (MemoryHob->AllocDescriptor.MemoryBaseAddress > NextHob.ResourceDescriptor2->PhysicalStart) {
+              BuildResourceDescriptorHobFromHob (
+                NextHob,
+                NextHob.ResourceDescriptor2->ResourceCapabilities,
+                NextHob.ResourceDescriptor2->PhysicalStart,
+                MemoryHob->AllocDescriptor.MemoryBaseAddress - NextHob.ResourceDescriptor2->PhysicalStart
                 );
             }
 
-            if (MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength < NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength) {
-              BuildResourceDescriptorHob (
-                EFI_RESOURCE_SYSTEM_MEMORY,
-                NextResourceHob->ResourceAttribute,
+            if (MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength <
+                NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength)
+            {
+              BuildResourceDescriptorHobFromHob (
+                NextHob,
+                NextHob.ResourceDescriptor2->ResourceCapabilities,
                 MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength,
-                (NextResourceHob->PhysicalStart + NextResourceHob->ResourceLength -(MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength))
+                NextHob.ResourceDescriptor2->PhysicalStart + NextHob.ResourceDescriptor2->ResourceLength -
+                (MemoryHob->AllocDescriptor.MemoryBaseAddress + MemoryHob->AllocDescriptor.MemoryLength)
                 );
             }
 
-            NextResourceHob->PhysicalStart  = MemoryHob->AllocDescriptor.MemoryBaseAddress;
-            NextResourceHob->ResourceLength = MemoryHob->AllocDescriptor.MemoryLength;
+            NextHob.ResourceDescriptor2->PhysicalStart  = MemoryHob->AllocDescriptor.MemoryBaseAddress;
+            NextHob.ResourceDescriptor2->ResourceLength = MemoryHob->AllocDescriptor.MemoryLength;
+
             break;
           }
         }
@@ -828,30 +879,28 @@ PeiLoadFixAddressHook (
       //
       // See if this is a resource descriptor HOB
       //
-      if (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-        ResourceHob = Hob.ResourceDescriptor;
+      if (IS_RESOURCE_DESCRIPTOR_HOB (Hob)) {
         //
         // See if this resource descriptor HOB describes tested system memory below MAX_ADDRESS
         //
-        if ((ResourceHob->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
-            (ResourceHob->PhysicalStart + ResourceHob->ResourceLength <= MAX_ADDRESS))
+        if ((Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+            (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength <= MAX_ADDRESS))
         {
           //
           // See if Top address specified by user is valid.
           //
-          if ((ResourceHob->PhysicalStart + TotalReservedMemorySize < TopLoadingAddress) &&
-              ((ResourceHob->PhysicalStart + ResourceHob->ResourceLength - MINIMUM_INITIAL_MEMORY_SIZE) >= TopLoadingAddress) &&
-              PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, ResourceHob))
+          if ((Hob.ResourceDescriptor2->PhysicalStart + TotalReservedMemorySize < TopLoadingAddress) &&
+              ((Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength - MINIMUM_INITIAL_MEMORY_SIZE) >= TopLoadingAddress) &&
+              PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, Hob.ResourceDescriptor))
           {
-            CurrentResourceHob = ResourceHob;
-            CurrentHob         = Hob;
+            CurrentResourceHob = Hob;
             break;
           }
         }
       }
     }
 
-    if (CurrentResourceHob != NULL) {
+    if (CurrentResourceHob.Raw != NULL) {
       DEBUG ((DEBUG_INFO, "LOADING MODULE FIXED INFO:Top Address 0x%lx is valid \n", TopLoadingAddress));
       TopLoadingAddress += MINIMUM_INITIAL_MEMORY_SIZE;
     } else {
@@ -864,23 +913,24 @@ PeiLoadFixAddressHook (
         //
         // See if this is a resource descriptor HOB
         //
-        if (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-          ResourceHob = Hob.ResourceDescriptor;
+        if (IS_RESOURCE_DESCRIPTOR_HOB (Hob)) {
           //
           // See if this resource descriptor HOB describes tested system memory below MAX_ADDRESS
           //
-          if ((ResourceHob->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
-              (ResourceHob->PhysicalStart + ResourceHob->ResourceLength <= MAX_ADDRESS))
+          if ((Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+              (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength <= MAX_ADDRESS))
           {
             //
             // See if Top address specified by user is valid.
             //
-            if ((ResourceHob->ResourceLength > TotalReservedMemorySize) && PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, ResourceHob)) {
+            if ((Hob.ResourceDescriptor2->ResourceLength > TotalReservedMemorySize) &&
+                PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, Hob.ResourceDescriptor))
+            {
               DEBUG ((
                 DEBUG_INFO,
                 "(0x%lx, 0x%lx)\n",
-                (ResourceHob->PhysicalStart + TotalReservedMemorySize -MINIMUM_INITIAL_MEMORY_SIZE),
-                (ResourceHob->PhysicalStart + ResourceHob->ResourceLength -MINIMUM_INITIAL_MEMORY_SIZE)
+                (Hob.ResourceDescriptor2->PhysicalStart + TotalReservedMemorySize - MINIMUM_INITIAL_MEMORY_SIZE),
+                (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength - MINIMUM_INITIAL_MEMORY_SIZE)
                 ));
             }
           }
@@ -905,28 +955,27 @@ PeiLoadFixAddressHook (
       //
       // See if this is a resource descriptor HOB
       //
-      if (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
-        ResourceHob = Hob.ResourceDescriptor;
+      if (IS_RESOURCE_DESCRIPTOR_HOB (Hob)) {
         //
         // See if this resource descriptor HOB describes tested system memory below MAX_ADDRESS
         //
-        if ((ResourceHob->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
-            (ResourceHob->PhysicalStart + ResourceHob->ResourceLength <= MAX_ADDRESS) &&
-            (ResourceHob->ResourceLength > TotalReservedMemorySize) && PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, ResourceHob))
+        if ((Hob.ResourceDescriptor2->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+            (Hob.ResourceDescriptor2->PhysicalStart + Hob.ResourceDescriptor2->ResourceLength <= MAX_ADDRESS) &&
+            (Hob.ResourceDescriptor2->ResourceLength > TotalReservedMemorySize) &&
+            PeiLoadFixAddressIsMemoryRangeAvailable (PrivateData, Hob.ResourceDescriptor))
         {
           //
           // See if this is the highest largest system memory region below MaxAddress
           //
-          if (ResourceHob->PhysicalStart > HighAddress) {
-            CurrentResourceHob = ResourceHob;
-            CurrentHob         = Hob;
-            HighAddress        = CurrentResourceHob->PhysicalStart;
+          if (Hob.ResourceDescriptor2->PhysicalStart > HighAddress) {
+            CurrentResourceHob = Hob;
+            HighAddress        = Hob.ResourceDescriptor2->PhysicalStart;
           }
         }
       }
     }
 
-    if (CurrentResourceHob == NULL) {
+    if (CurrentResourceHob.Raw == NULL) {
       DEBUG ((DEBUG_INFO, "LOADING MODULE FIXED ERROR:The System Memory is too small\n"));
       //
       // Assert here
@@ -934,16 +983,16 @@ PeiLoadFixAddressHook (
       ASSERT (FALSE);
       return;
     } else {
-      TopLoadingAddress = CurrentResourceHob->PhysicalStart + CurrentResourceHob->ResourceLength;
+      TopLoadingAddress = CurrentResourceHob.ResourceDescriptor2->PhysicalStart + CurrentResourceHob.ResourceDescriptor2->ResourceLength;
     }
   }
 
-  if (CurrentResourceHob != NULL) {
+  if (CurrentResourceHob.Raw != NULL) {
     //
     // rebuild resource HOB for PEI memory and reserved memory
     //
-    BuildResourceDescriptorHob (
-      EFI_RESOURCE_SYSTEM_MEMORY,
+    BuildResourceDescriptorHobFromHob (
+      CurrentResourceHob,
       (
        EFI_RESOURCE_ATTRIBUTE_PRESENT |
        EFI_RESOURCE_ATTRIBUTE_INITIALIZED |
@@ -959,9 +1008,9 @@ PeiLoadFixAddressHook (
     //
     // rebuild resource for the remain memory if necessary
     //
-    if (CurrentResourceHob->PhysicalStart < TopLoadingAddress - TotalReservedMemorySize) {
-      BuildResourceDescriptorHob (
-        EFI_RESOURCE_SYSTEM_MEMORY,
+    if (CurrentResourceHob.ResourceDescriptor2->PhysicalStart < TopLoadingAddress - TotalReservedMemorySize) {
+      BuildResourceDescriptorHobFromHob (
+        CurrentResourceHob,
         (
          EFI_RESOURCE_ATTRIBUTE_PRESENT |
          EFI_RESOURCE_ATTRIBUTE_INITIALIZED |
@@ -970,14 +1019,14 @@ PeiLoadFixAddressHook (
          EFI_RESOURCE_ATTRIBUTE_WRITE_THROUGH_CACHEABLE |
          EFI_RESOURCE_ATTRIBUTE_WRITE_BACK_CACHEABLE
         ),
-        CurrentResourceHob->PhysicalStart,
-        (TopLoadingAddress - TotalReservedMemorySize - CurrentResourceHob->PhysicalStart)
+        CurrentResourceHob.ResourceDescriptor2->PhysicalStart,
+        TopLoadingAddress - TotalReservedMemorySize - CurrentResourceHob.ResourceDescriptor2->PhysicalStart
         );
     }
 
-    if (CurrentResourceHob->PhysicalStart + CurrentResourceHob->ResourceLength  > TopLoadingAddress ) {
-      BuildResourceDescriptorHob (
-        EFI_RESOURCE_SYSTEM_MEMORY,
+    if (CurrentResourceHob.ResourceDescriptor2->PhysicalStart + CurrentResourceHob.ResourceDescriptor2->ResourceLength > TopLoadingAddress) {
+      BuildResourceDescriptorHobFromHob (
+        CurrentResourceHob,
         (
          EFI_RESOURCE_ATTRIBUTE_PRESENT |
          EFI_RESOURCE_ATTRIBUTE_INITIALIZED |
@@ -987,14 +1036,14 @@ PeiLoadFixAddressHook (
          EFI_RESOURCE_ATTRIBUTE_WRITE_BACK_CACHEABLE
         ),
         TopLoadingAddress,
-        (CurrentResourceHob->PhysicalStart + CurrentResourceHob->ResourceLength  - TopLoadingAddress)
+        CurrentResourceHob.ResourceDescriptor2->PhysicalStart + CurrentResourceHob.ResourceDescriptor2->ResourceLength - TopLoadingAddress
         );
     }
 
     //
     // Delete CurrentHob by marking it as unused since the memory range described by is rebuilt.
     //
-    GET_HOB_TYPE (CurrentHob) = EFI_HOB_TYPE_UNUSED;
+    GET_HOB_TYPE (CurrentResourceHob) = EFI_HOB_TYPE_UNUSED;
   }
 
   //
@@ -1564,6 +1613,11 @@ EvacuateTempRam (
   DEBUG ((DEBUG_VERBOSE, "Beginning evacuation of content in temporary RAM.\n"));
 
   //
+  // By default migrate all FVs and copy raw data
+  //
+  FvMigrationFlags = FLAGS_FV_RAW_DATA_COPY;
+
+  //
   // Migrate PPI Pointers of PEI_CORE from temporary memory to newly loaded PEI_CORE in permanent memory.
   //
   Status = PeiLocatePpi ((CONST EFI_PEI_SERVICES **)&Private->Ps, &gEfiPeiCoreFvLocationPpiGuid, 0, NULL, (VOID **)&PeiCoreFvLocationPpi);
@@ -1617,11 +1671,6 @@ EvacuateTempRam (
           //
           return EFI_SUCCESS;
         }
-
-        //
-        // Migrate all FVs and copy raw data
-        //
-        FvMigrationFlags = FLAGS_FV_RAW_DATA_COPY;
       } else {
         for (Index = 0; Index < MigrationInfo->ToMigrateFvCount; Index++) {
           ToMigrateFvInfo = ((TO_MIGRATE_FV_INFO *)(MigrationInfo + 1)) + Index;
@@ -1807,7 +1856,7 @@ PeiDispatcher (
     if (GuidHob != NULL) {
       Private->DelayedDispatchTable = (DELAYED_DISPATCH_TABLE *)(GET_GUID_HOB_DATA (GuidHob));
     } else {
-      TableSize                     = sizeof (DELAYED_DISPATCH_TABLE) + ((DELAYED_DISPATCH_MAX_ENTRIES - 1) * sizeof (DELAYED_DISPATCH_ENTRY));
+      TableSize                     = sizeof (DELAYED_DISPATCH_TABLE) + (PcdGet32 (PcdDelayedDispatchMaxEntries) * sizeof (DELAYED_DISPATCH_ENTRY));
       Private->DelayedDispatchTable = BuildGuidHob (&gEfiDelayedDispatchTableGuid, TableSize);
       if (Private->DelayedDispatchTable != NULL) {
         ZeroMem (Private->DelayedDispatchTable, TableSize);
@@ -1904,7 +1953,10 @@ PeiDispatcher (
 
     for (FvCount = Private->CurrentPeimFvCount; FvCount < Private->FvCount; FvCount++) {
       CoreFvHandle = FindNextCoreFvHandle (Private, FvCount);
-      ASSERT (CoreFvHandle != NULL);
+      if (CoreFvHandle == NULL) {
+        ASSERT (CoreFvHandle != NULL);
+        continue;
+      }
 
       //
       // If the FV has corresponding EFI_PEI_FIRMWARE_VOLUME_PPI instance, then dispatch it.

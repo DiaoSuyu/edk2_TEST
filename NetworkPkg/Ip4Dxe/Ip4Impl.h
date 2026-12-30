@@ -8,8 +8,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_IP4_IMPL_H__
-#define __EFI_IP4_IMPL_H__
+#pragma once
 
 #include <Uefi.h>
 
@@ -56,23 +55,23 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #define IP4_SERVICE_SIGNATURE   SIGNATURE_32 ('I', 'P', '4', 'S')
 
 //
-// The state of IP4 protocol. It starts from UNCONFIGED. if it is
-// successfully configured, it goes to CONFIGED. if configure NULL
-// is called, it becomes UNCONFIGED again.
+// The state of IP4 protocol. It starts from UNCONFIGURED. if it is
+// successfully configured, it goes to CONFIGURED. if configure NULL
+// is called, it becomes UNCONFIGURED again.
 //
-#define IP4_STATE_UNCONFIGED  0
-#define IP4_STATE_CONFIGED    1
+#define IP4_STATE_UNCONFIGURED  0
+#define IP4_STATE_CONFIGURED    1
 
 //
 // The state of IP4 service. It starts from UNSTARTED. It transits
 // to STARTED if autoconfigure is started. If default address is
-// configured, it becomes CONFIGED. and if partly destroyed, it goes
+// configured, it becomes CONFIGURED. and if partly destroyed, it goes
 // to DESTROY.
 //
-#define IP4_SERVICE_UNSTARTED  0
-#define IP4_SERVICE_STARTED    1
-#define IP4_SERVICE_CONFIGED   2
-#define IP4_SERVICE_DESTROY    3
+#define IP4_SERVICE_UNSTARTED   0
+#define IP4_SERVICE_STARTED     1
+#define IP4_SERVICE_CONFIGURED  2
+#define IP4_SERVICE_DESTROY     3
 
 ///
 /// IP4_TXTOKEN_WRAP wraps the upper layer's transmit token.
@@ -106,7 +105,7 @@ typedef struct {
 ///
 /// IP4_RXDATA_WRAP wraps the data IP4 child delivers to the
 /// upper layers. The received packet is kept in the Packet.
-/// The Packet itself may be constructured from some fragments.
+/// The Packet itself may be constructed from some fragments.
 /// All the fragments of the Packet is organized by a
 /// IP4_ASSEMBLE_ENTRY structure. If the Packet is recycled by
 /// the upper layer, the assemble entry and its associated
@@ -194,28 +193,40 @@ struct _IP4_SERVICE {
   EFI_MANAGED_NETWORK_PROTOCOL       *Mnp;
 
   EFI_MANAGED_NETWORK_CONFIG_DATA    MnpConfigData;
-  EFI_SIMPLE_NETWORK_MODE            SnpMode;
 
-  EFI_EVENT                          Timer;
-  EFI_EVENT                          ReconfigCheckTimer;
-  EFI_EVENT                          ReconfigEvent;
+  //
+  // SnpMode is a cached copy of the SNP device configuration data (MAC address,
+  // media header size, hardware address size, interface type, etc.). This copy is
+  // obtained during service initialization via GetModeData.
+  //
+  // IMPORTANT: This cached data becomes STALE if MnpConfigure() is called, as
+  // MnpConfigure triggers SNP Start/Initialize which may finalize or alter mode
+  // fields not set before Start. Code that calls MnpConfigure must refetch the
+  // SNP mode data via GetModeData after reconfiguration to ensure values like
+  // MediaHeaderSize, CurrentAddress, and HwAddressSize remain valid.
+  //
+  EFI_SIMPLE_NETWORK_MODE    SnpMode;
 
-  BOOLEAN                            Reconfig;
+  EFI_EVENT                  Timer;
+  EFI_EVENT                  ReconfigCheckTimer;
+  EFI_EVENT                  ReconfigEvent;
+
+  BOOLEAN                    Reconfig;
 
   //
   // Underlying media present status.
   //
-  BOOLEAN                            MediaPresent;
+  BOOLEAN                    MediaPresent;
 
   //
   // IPv4 Configuration II Protocol instance
   //
-  IP4_CONFIG2_INSTANCE               Ip4Config2Instance;
+  IP4_CONFIG2_INSTANCE       Ip4Config2Instance;
 
-  CHAR16                             *MacString;
+  CHAR16                     *MacString;
 
-  UINT32                             MaxPacketSize;
-  UINT32                             OldMaxPacketSize; ///< The MTU before IPsec enable.
+  UINT32                     MaxPacketSize;
+  UINT32                     OldMaxPacketSize;         ///< The MTU before IPsec enable.
 };
 
 #define IP4_INSTANCE_FROM_PROTOCOL(Ip4) \
@@ -229,13 +240,13 @@ struct _IP4_SERVICE {
 
 #define IP4_NO_MAPPING(IpInstance)  (!(IpInstance)->Interface->Configured)
 
-extern EFI_IP4_PROTOCOL  mEfiIp4ProtocolTemplete;
+extern EFI_IP4_PROTOCOL  mEfiIp4ProtocolTemplate;
 
 /**
   Config the MNP parameter used by IP. The IP driver use one MNP
   child to transmit/receive frames. By default, it configures MNP
   to receive unicast/multicast/broadcast. And it will enable/disable
-  the promiscous receive according to whether there is IP child
+  the promiscuous receive according to whether there is IP child
   enable that or not. If Force is FALSE, it will iterate through
   all the IP children to check whether the promiscuous receive
   setting has been changed. If it hasn't been changed, it won't
@@ -409,5 +420,3 @@ Ip4FreeTxToken (
 
 extern EFI_IPSEC2_PROTOCOL  *mIpSec;
 extern BOOLEAN              mIpSec2Installed;
-
-#endif

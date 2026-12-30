@@ -1,7 +1,7 @@
 /** @file
 Common basic Library Functions
 
-Copyright (c) 2004 - 2018, Intel Corporation. All rights reserved.<BR>
+Copyright (c) 2004 - 2025, Intel Corporation. All rights reserved.<BR>
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
@@ -469,6 +469,7 @@ PrintGuidToBuffer (
 
 #ifdef __GNUC__
 
+#ifndef _WIN32
 size_t _filelength(int fd)
 {
   struct stat stat_buf;
@@ -476,15 +477,6 @@ size_t _filelength(int fd)
   return stat_buf.st_size;
 }
 
-#ifndef __CYGWIN__
-char *strlwr(char *s)
-{
-  char *p = s;
-  for(;*s;s++) {
-    *s = tolower(*s);
-  }
-  return p;
-}
 #endif
 #endif
 

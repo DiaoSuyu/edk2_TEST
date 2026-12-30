@@ -1,7 +1,7 @@
 ## @file
 # This file is used to parse meta files
 #
-# Copyright (c) 2008 - 2018, Intel Corporation. All rights reserved.<BR>
+# Copyright (c) 2008 - 2025, Intel Corporation. All rights reserved.<BR>
 # (C) Copyright 2015-2018 Hewlett Packard Enterprise Development LP<BR>
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 #
@@ -158,7 +158,6 @@ class MetaFileParser(object):
         self._Arch = Arch
         self._FileType = FileType
         self.MetaFile = FilePath
-        self._FileDir = self.MetaFile.Dir
         self._Defines = {}
         self._Packages = []
         self._FileLocalMacros = {}
@@ -329,19 +328,20 @@ class MetaFileParser(object):
                 S1 = ItemList[1].upper()
             else:
                 S1 = TAB_ARCH_COMMON
-            S1 = ReplaceMacro(S1, self._Macros)
-            ArchList.add(S1)
+            # Check the ARCH with the macros known at this point, even if the
+            # field itself is expanded later
+            ArchList.add(ReplaceMacro(S1, self._SectionHeaderMacros).upper())
+            S1 = self._ReplaceSectionHeaderMacro(S1).upper()
 
             # S2 may be Platform or ModuleType
             if len(ItemList) > 2:
-                if self._SectionName.upper() in SECTIONS_HAVE_ITEM_PCD_SET:
-                    S2 = ItemList[2]
-                else:
-                    S2 = ItemList[2].upper()
+                S2 = self._ReplaceSectionHeaderMacro(ItemList[2])
+                if self._SectionName.upper() not in SECTIONS_HAVE_ITEM_PCD_SET:
+                    S2 = S2.upper()
             else:
                 S2 = TAB_COMMON
             if len(ItemList) > 3:
-                S3 = ItemList[3]
+                S3 = self._ReplaceSectionHeaderMacro(ItemList[3])
             else:
                 S3 = TAB_COMMON
             self._Scope.append([S1, S2, S3])
@@ -434,6 +434,20 @@ class MetaFileParser(object):
         Macros.update(self._FileLocalMacros)
         Macros.update(self._GetApplicableSectionMacro())
         return Macros
+
+    ## Macros that may be referenced in a section header
+    #
+    # A macro defined inside a section is scoped to that section, so it is
+    # not visible to any section header, including the header of its own
+    # section.
+    #
+    @property
+    def _SectionHeaderMacros(self):
+        return dict(self._FileLocalMacros)
+
+    ## Expand the macros in a section header field when the header is parsed
+    def _ReplaceSectionHeaderMacro(self, Value):
+        return ReplaceMacro(Value, self._SectionHeaderMacros)
 
     ## Construct section Macro dict
     def _ConstructSectionMacroDict(self, Name, Value):
@@ -1088,6 +1102,14 @@ class DscParser(MetaFileParser):
                             File=self.MetaFile, Line=self._LineIndex + 1,
                             ExtraData=self._CurrentLine)
 
+        if DirectiveName in ['!ELSE', '!ENDIF'] and self._ValueList[1] != '':
+            Message = "Unexpected content after '%s'" % self._ValueList[0]
+            if DirectiveName == '!ELSE' and self._ValueList[1].split()[0].lower() == 'if':
+                Message += "; use '!elseif <expression>' for a conditional branch"
+            EdkLogger.error("Parser", FORMAT_INVALID, Message,
+                            File=self.MetaFile, Line=self._LineIndex + 1,
+                            ExtraData=self._CurrentLine)
+
         ItemType = self.DataType[DirectiveName]
         Scope = [[TAB_COMMON, TAB_COMMON, TAB_COMMON]]
         if ItemType == MODEL_META_DATA_INCLUDE:
@@ -1183,9 +1205,6 @@ class DscParser(MetaFileParser):
     def _LibraryInstanceParser(self):
         self._ValueList[0] = self._CurrentLine
 
-
-    def _DecodeCODEData(self):
-        pass
     ## PCD sections parser
     #
     #   [PcdsFixedAtBuild]
@@ -1345,6 +1364,27 @@ class DscParser(MetaFileParser):
                 Macros[PcdName.strip()] = TmpValue
         return Macros
 
+    ## Override parent's method to add the macros which are global to the DSC file
+    @property
+    def _SectionHeaderMacros(self):
+        Macros = {}
+        Macros.update(self._FileLocalMacros)
+        Macros.update(GlobalData.gEdkGlobal)
+        Macros.update(GlobalData.gPlatformDefines)
+        Macros.update(GlobalData.gCommandLineDefines)
+        return Macros
+
+    ## Override parent's method to keep the macros in a section header field
+    #
+    # A DSC macro is positional: a later definition, including one in an
+    # !include'd file, overrides the previous value for the remainder of the
+    # file. The raw parse reads the DSC file without its !include'd files, so
+    # the fields are expanded during post-processing instead, in file order
+    # with the !include'd content in place.
+    #
+    def _ReplaceSectionHeaderMacro(self, Value):
+        return Value
+
     def _PostProcess(self):
         Processer = {
             MODEL_META_DATA_SECTION_HEADER                  :   self.__ProcessSectionHeader,
@@ -1381,6 +1421,7 @@ class DscParser(MetaFileParser):
         }
 
         self._Table = MetaFileStorage(self._RawTable.DB, self.MetaFile, MODEL_FILE_DSC, True)
+        self._IdMapping = {-1:-1}
         self._DirectiveStack = []
         self._DirectiveEvalStack = []
         self._FileWithError = self.MetaFile
@@ -1388,7 +1429,7 @@ class DscParser(MetaFileParser):
         self._SectionsMacroDict.clear()
         GlobalData.gPlatformDefines = {}
 
-        # Get all macro and PCD which has straitforward value
+        # Get all macro and PCD which has straightforward value
         self.__RetrievePcdValue()
         self._Content = self._RawTable.GetAll()
         self._ContentIndex = 0
@@ -1411,7 +1452,11 @@ class DscParser(MetaFileParser):
                 if self._ContentIndex >= len(self._Content):
                     break
                 Record = self._Content[self._ContentIndex]
-                if LineStart == Record[10] and LineEnd == Record[12]:
+                #
+                # Avoid merging includes with different owners to make sure an
+                # include is correctly processed per arch.
+                #
+                if Owner == Record[8] and LineStart == Record[10] and LineEnd == Record[12]:
                     if [Record[5], Record[6], Record[7]] not in self._Scope:
                         self._Scope.append([Record[5], Record[6], Record[7]])
                     self._ContentIndex += 1
@@ -1426,6 +1471,7 @@ class DscParser(MetaFileParser):
             else:
                 self._InSubsection = False
             try:
+                self.__ExpandSectionScope()
                 Processer[self._ItemType]()
             except EvaluationException as Excpt:
                 #
@@ -1464,9 +1510,9 @@ class DscParser(MetaFileParser):
                                 self._ValueList[0],
                                 self._ValueList[1],
                                 self._ValueList[2],
-                                S1,
-                                S2,
-                                S3,
+                                self._Scope[0][0],
+                                self._Scope[0][1],
+                                self._Scope[0][2],
                                 NewOwner,
                                 self._From,
                                 self._LineIndex + 1,
@@ -1702,8 +1748,9 @@ class DscParser(MetaFileParser):
             ValList[Index] = '0'
 
         if (not self._DirectiveEvalStack) or (False not in self._DirectiveEvalStack):
-            GlobalData.gPlatformPcds[TAB_SPLIT.join(self._ValueList[0:2])] = PcdValue
-            self._Symbols[TAB_SPLIT.join(self._ValueList[0:2])] = PcdValue
+            if not self._InSubsection:
+                GlobalData.gPlatformPcds[TAB_SPLIT.join(self._ValueList[0:2])] = PcdValue
+                self._Symbols[TAB_SPLIT.join(self._ValueList[0:2])] = PcdValue
         try:
             self._ValueList[2] = '|'.join(ValList)
         except Exception:
@@ -1712,9 +1759,73 @@ class DscParser(MetaFileParser):
     def __ProcessComponent(self):
         self._ValueList[0] = ReplaceMacro(self._ValueList[0], self._Macros)
 
+    ## Expand macros used in the section header scope of the current record
+    #
+    # The raw parse keeps the macros in a section header (see
+    # _ReplaceSectionHeaderMacro), so the scope fields (arch, module type or
+    # SKU ID, default store) are resolved here for every record, in file order
+    # with the !include'd content in place. A macro redefined in an
+    # !include'd file therefore applies to the section headers that follow
+    # it, as if the file content were pasted into the DSC file.
+    #
+    # This is independent of record ownership: a top-level section header in
+    # an !include'd file is not owned by a Component, but its macros must still
+    # be expanded as if the file content were pasted into the DSC file.
+    #
+    # Unresolved or empty fields are reported on the section header record
+    # itself, rather than on every record of the section.
+    #
+    def __ExpandSectionScope(self):
+        IsSectionHeader = self._ItemType == MODEL_META_DATA_SECTION_HEADER
+        if IsSectionHeader:
+            SectionName = self._ValueList[0]
+        else:
+            SectionName = self._SectionName
+
+        for Scope in self._Scope:
+            for Index in range(3):
+                OriginalValue = Scope[Index]
+                if '$(' in OriginalValue:
+                    Value = ReplaceMacro(OriginalValue, self._SectionHeaderMacros)
+                    if '$(' not in Value:
+                        if Index == 0 or (Index == 1 and SectionName.upper() not in SECTIONS_HAVE_ITEM_PCD_SET):
+                            Value = Value.upper()
+                        Scope[Index] = Value
+                if not IsSectionHeader:
+                    continue
+                if '$(' in Scope[Index]:
+                    EdkLogger.warn("Parser",
+                                   "Macro in section header was not resolved. "
+                                   "'%s' used in section header is not defined." % OriginalValue,
+                                   File=self._FileWithError, Line=self._LineIndex + 1)
+                elif not Scope[Index].strip():
+                    EdkLogger.warn("Parser",
+                                   "Section header field is empty after macro expansion.",
+                                   File=self._FileWithError, Line=self._LineIndex + 1)
+
     def __ProcessBuildOption(self):
         self._ValueList = [ReplaceMacro(Value, self._Macros, RaiseError=False)
                            for Value in self._ValueList]
+
+    ## Find the file a record's line number refers to
+    #
+    # !include'd records are spliced into the including file's record list, so
+    # a record's line number is not necessarily an offset into self.MetaFile.
+    # Callers reporting a line number to the user should report this path with
+    # it rather than assuming the top-level DSC.
+    #
+    # @param RecordId:   ID of the record to locate
+    #
+    # @retval:       Path of the file the record was parsed from
+    #
+    def GetOriginFile(self, RecordId):
+        for Table in (self._Table, self._RawTable):
+            if Table is None:
+                continue
+            OriginFile = Table.GetOriginFile(RecordId)
+            if OriginFile is not None:
+                return OriginFile
+        return self.MetaFile
 
     def DisableOverrideComponent(self,module_id):
         for ori_id in self._IdMapping:
@@ -1792,8 +1903,6 @@ class DecParser(MetaFileParser):
         self._CurrentStructurePcdName = ""
         self._include_flag = False
         self._package_flag = False
-
-        self._RestofValue = ""
 
     ## Parser starter
     def Start(self):

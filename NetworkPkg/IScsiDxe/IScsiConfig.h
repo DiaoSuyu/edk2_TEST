@@ -7,8 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _ISCSI_CONFIG_H_
-#define _ISCSI_CONFIG_H_
+#pragma once
 
 #include "IScsiConfigNVDataStruc.h"
 
@@ -79,8 +78,6 @@ extern ISCSI_FORM_CALLBACK_INFO  *mCallbackInfo;
 #define ATTEMPT_CHAR_REVERSE_SECRET_QUESTION_ID     QUESTION_ID (Keyword->ISCSIReverseChapSecret)
 #define ATTEMPT_CHAR_REVERSE_SECRET_VAR_OFFSET      VAR_OFFSET  (Keyword->ISCSIReverseChapSecret)
 
-#define ISCSI_INITATOR_NAME_VAR_NAME  L"I_NAME"
-
 #define ISCSI_CONFIG_VAR_ATTR  (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_NON_VOLATILE)
 
 #define ISCSI_FORM_CALLBACK_INFO_SIGNATURE  SIGNATURE_32 ('I', 'f', 'c', 'i')
@@ -99,7 +96,7 @@ struct _ISCSI_ATTEMPT_CONFIG_NVDATA {
   UINT8                          NicIndex;
   UINT8                          AttemptConfigIndex;
   BOOLEAN                        DhcpSuccess;
-  BOOLEAN                        ValidiBFTPath;
+  BOOLEAN                        ValidIbftPath;
   BOOLEAN                        ValidPath;
   UINT8                          AutoConfigureMode;
   EFI_STRING_ID                  AttemptTitleToken;
@@ -115,7 +112,7 @@ struct _ISCSI_ATTEMPT_CONFIG_NVDATA {
     ISCSI_CHAP_AUTH_CONFIG_NVDATA    CHAP;
   } AuthConfigData;
   BOOLEAN                        AutoConfigureSuccess;
-  UINT8                          Actived;
+  UINT8                          Active;
 };
 
 ///
@@ -215,5 +212,3 @@ ISCSI_ATTEMPT_CONFIG_NVDATA *
 IScsiConfigGetAttemptByConfigIndex (
   IN UINT8  AttemptConfigIndex
   );
-
-#endif

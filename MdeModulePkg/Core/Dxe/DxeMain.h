@@ -7,8 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _DXE_MAIN_H_
-#define _DXE_MAIN_H_
+#pragma once
 
 #include <PiDxe.h>
 
@@ -45,6 +44,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Protocol/HiiPackageList.h>
 #include <Protocol/SmmBase2.h>
 #include <Protocol/PeCoffImageEmulator.h>
+#include <Protocol/MemoryAttribute.h>
 #include <Guid/MemoryTypeInformation.h>
 #include <Guid/FirmwareFileSystem2.h>
 #include <Guid/FirmwareFileSystem3.h>
@@ -85,6 +85,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/DebugAgentLib.h>
 #include <Library/CpuExceptionHandlerLib.h>
 #include <Library/OrderedCollectionLib.h>
+
+#include <MemoryBin.h>
 
 //
 // attributes for reserved memory before it is promoted to system memory
@@ -250,6 +252,7 @@ extern EFI_SECURITY_ARCH_PROTOCOL        *gSecurity;
 extern EFI_SECURITY2_ARCH_PROTOCOL       *gSecurity2;
 extern EFI_BDS_ARCH_PROTOCOL             *gBds;
 extern EFI_SMM_BASE2_PROTOCOL            *gSmmBase2;
+extern EFI_MEMORY_ATTRIBUTE_PROTOCOL     *gMemoryAttributeProtocol;
 
 extern EFI_TPL  gEfiCurrentTpl;
 
@@ -257,6 +260,10 @@ extern EFI_GUID                   *gDxeCoreFileName;
 extern EFI_LOADED_IMAGE_PROTOCOL  *gDxeCoreLoadedImage;
 
 extern EFI_MEMORY_TYPE_INFORMATION  gMemoryTypeInformation[EfiMaxMemoryType + 1];
+extern BOOLEAN                      mMemoryTypeInformationInitialized;
+extern EFI_MEMORY_TYPE_STATISTICS   mMemoryTypeStatistics[EfiMaxMemoryType + 1];
+extern EFI_PHYSICAL_ADDRESS         mDefaultMaximumAddress;
+extern EFI_PHYSICAL_ADDRESS         mDefaultBaseAddress;
 
 extern BOOLEAN                    gDispatcherRunning;
 extern EFI_RUNTIME_ARCH_PROTOCOL  gRuntimeTemplate;
@@ -276,12 +283,6 @@ extern BOOLEAN                                     gLoadFixedAddressCodeMemoryRe
 VOID
 CoreInitializePool (
   VOID
-  );
-
-VOID
-CoreSetMemoryTypeInformationRange (
-  IN EFI_PHYSICAL_ADDRESS  Start,
-  IN UINT64                Length
   );
 
 /**
@@ -2688,6 +2689,15 @@ CoreInitializeMemoryProtection (
   );
 
 /**
+  Initialize memory protections when the CPU architectural protocol is installed.
+**/
+VOID
+EFIAPI
+MemoryProtectionCpuArchProtocolNotify (
+  VOID
+  );
+
+/**
   Install MemoryAttributesTable on memory allocation.
 
   @param[in] MemoryType EFI memory type.
@@ -2753,7 +2763,8 @@ MemoryProtectionExitBootServicesCallback (
   Manage memory permission attributes on a memory range, according to the
   configured DXE memory protection policy.
 
-  @param  OldType           The old memory type of the range
+  @param  OldType           The old memory type of the range. Newly added memory should pass the
+                            same Type as NewType.
   @param  NewType           The new memory type of the range
   @param  Memory            The base address of the range
   @param  Length            The size of the range (in bytes)
@@ -2802,4 +2813,14 @@ CoreInitializeHandleServices (
   VOID
   );
 
-#endif
+/**
+  Activate NX compatibility mode to disable memory protections for non-NX_COMPAT EFI_APPLICATIONS.
+
+  @param PeMachineType      The machine type of the PE image.
+
+**/
+VOID
+EFIAPI
+ActivateNxCompatibilityMode (
+  UINT16  PeMachineType
+  );

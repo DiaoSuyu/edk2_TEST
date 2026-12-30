@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_MTFTP6_IMPL_H__
-#define __EFI_MTFTP6_IMPL_H__
+#pragma once
 
 #include <Uefi.h>
 
@@ -119,7 +118,7 @@ struct _MTFTP6_SERVICE {
   UINT16                          ChildrenNum;
   LIST_ENTRY                      Children;
   //
-  // It is used to be as internal calculagraph for all instances.
+  // It is used to be as internal timer for all instances.
   //
   EFI_EVENT                       Timer;
   //
@@ -290,7 +289,8 @@ EfiMtftp6GetInfo (
   @retval  EFI_SUCCESS           The OACK packet was valid and the OptionCount, and
                                  OptionList parameters have been updated.
   @retval  EFI_INVALID_PARAMETER One or more of the following conditions is TRUE:
-                                 - PacketLen is 0.
+                                 - PacketLen is less than the length of the
+                                   MTFTPv6 opcode.
                                  - Packet is NULL or Packet is not a valid MTFTPv6 packet.
                                  - OptionCount is NULL.
   @retval  EFI_NOT_FOUND         No options were found in the OACK packet.
@@ -480,5 +480,3 @@ EFIAPI
 EfiMtftp6Poll (
   IN EFI_MTFTP6_PROTOCOL  *This
   );
-
-#endif

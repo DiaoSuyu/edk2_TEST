@@ -214,7 +214,7 @@ MnpFreeNbuf (
 EFI_STATUS
 MnpAddFreeTxBuf (
   IN OUT MNP_DEVICE_DATA  *MnpDeviceData,
-  IN     UINTN            Count
+  IN     UINT32           Count
   )
 {
   EFI_STATUS       Status;
@@ -373,8 +373,8 @@ MnpFreeTxBuf (
 
   @param[in, out]  MnpDeviceData     Pointer to the mnp device context data.
 
-  @retval EFI_SUCCESS             Successed to recyclethe transmitted buffer address.
-  @retval Others                  Failed to recyclethe transmitted buffer address.
+  @retval EFI_SUCCESS             Succeeded to recycle the transmitted buffer address.
+  @retval Others                  Failed to recycle the transmitted buffer address.
 
 **/
 EFI_STATUS
@@ -656,7 +656,9 @@ MnpDestroyDeviceData (
   //
   // Free the RxNbufCache.
   //
-  MnpFreeNbuf (MnpDeviceData, MnpDeviceData->RxNbufCache);
+  if (MnpDeviceData->RxNbufCache != NULL) {
+    MnpFreeNbuf (MnpDeviceData, MnpDeviceData->RxNbufCache);
+  }
 
   //
   // Flush the FreeNbufQue.
@@ -877,7 +879,7 @@ MnpDestroyServiceData (
 **/
 EFI_STATUS
 EFIAPI
-MnpDestoryChildEntry (
+MnpDestroyChildEntry (
   IN LIST_ENTRY  *Entry,
   IN VOID        *Context
   )
@@ -912,7 +914,7 @@ MnpDestroyServiceChild (
 
   Status = NetDestroyLinkList (
              List,
-             MnpDestoryChildEntry,
+             MnpDestroyChildEntry,
              &MnpServiceData->ServiceBinding,
              &ListLength
              );
@@ -1054,7 +1056,7 @@ MnpTokenExist (
   @retval EFI_SUCCESS       The Arg is NULL, and the token in Item is cancelled,
                             or the Arg isn't NULL, and the token in Item is
                             different from the Arg.
-  @retval EFI_ABORTED       The Arg isn't NULL, the token in Item mathces the
+  @retval EFI_ABORTED       The Arg isn't NULL, the token in Item matches the
                             Arg, and the token is cancelled.
 
 **/
@@ -1199,8 +1201,6 @@ MnpStart (
   MNP_DEVICE_DATA  *MnpDeviceData;
 
   NET_CHECK_SIGNATURE (MnpServiceData, MNP_SERVICE_DATA_SIGNATURE);
-
-  Status        = EFI_SUCCESS;
   MnpDeviceData = MnpServiceData->MnpDeviceData;
 
   if (!IsConfigUpdate) {
@@ -1330,19 +1330,19 @@ MnpStop (
     //
     //  The system poll in on, cancel the poll timer.
     //
-    Status                          = gBS->SetTimer (MnpDeviceData->PollTimer, TimerCancel, 0);
+    gBS->SetTimer (MnpDeviceData->PollTimer, TimerCancel, 0);
     MnpDeviceData->EnableSystemPoll = FALSE;
   }
 
   //
   // Cancel the timeout timer.
   //
-  Status = gBS->SetTimer (MnpDeviceData->TimeoutCheckTimer, TimerCancel, 0);
+  gBS->SetTimer (MnpDeviceData->TimeoutCheckTimer, TimerCancel, 0);
 
   //
   // Cancel the media detect timer.
   //
-  Status = gBS->SetTimer (MnpDeviceData->MediaDetectTimer, TimerCancel, 0);
+  gBS->SetTimer (MnpDeviceData->MediaDetectTimer, TimerCancel, 0);
 
   //
   // Stop the simple network.
@@ -1421,8 +1421,6 @@ MnpConfigureInstance (
     //
     return EFI_UNSUPPORTED;
   }
-
-  Status = EFI_SUCCESS;
 
   MnpServiceData = Instance->MnpServiceData;
   MnpDeviceData  = MnpServiceData->MnpDeviceData;
@@ -1588,7 +1586,7 @@ MnpConfigReceiveFilters (
 
     if (MnpDeviceData->GroupAddressCount <= Snp->Mode->MaxMCastFilterCount) {
       //
-      // The joind group address is less than simple network's maximum count.
+      // The joined group address is less than simple network's maximum count.
       // Just configure the snp to do the multicast filtering.
       //
 

@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_IP4_ROUTE_H__
-#define __EFI_IP4_ROUTE_H__
+#pragma once
 
 #include "Ip4Common.h"
 
@@ -19,7 +18,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #define IP4_ROUTE_CACHE_HASH(Dst, Src)  (((Dst) ^ (Src)) % IP4_ROUTE_CACHE_HASH_VALUE)
 
 ///
-/// The route entry in the route table. Dest/Netmask is the destion
+/// The route entry in the route table. Dest/Netmask is the destination
 /// network. The nexthop is the gateway to send the packet to in
 /// order to reach the Dest/Netmask. If the Flag has IP4_DIRECT_ROUTE
 /// on, the gateway is the destination of the IP packet itself. Route
@@ -222,5 +221,3 @@ EFI_STATUS
 Ip4BuildEfiRouteTable (
   IN IP4_PROTOCOL  *IpInstance
   );
-
-#endif

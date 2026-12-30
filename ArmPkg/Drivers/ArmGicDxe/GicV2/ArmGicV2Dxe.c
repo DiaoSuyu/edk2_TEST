@@ -19,13 +19,13 @@ Abstract:
 #include <Library/ArmGicLib.h>
 
 #include "ArmGicDxe.h"
+#include "Protocol/HardwareInterrupt.h"
+#include "Uefi/UefiBaseType.h"
 
 #define ARM_GIC_DEFAULT_PRIORITY  0x80
 
-// Interrupts from 1020 to 1023 are considered as special interrupts
-// (eg: spurious interrupts)
-#define ARM_GIC_IS_SPECIAL_INTERRUPTS(Interrupt) \
-          (((Interrupt) >= 1020) && ((Interrupt) <= 1023))
+#define GICD_V2_SIZE  SIZE_4KB
+#define GICC_V2_SIZE  SIZE_8KB
 
 extern EFI_HARDWARE_INTERRUPT_PROTOCOL   gHardwareInterruptV2Protocol;
 extern EFI_HARDWARE_INTERRUPT2_PROTOCOL  gHardwareInterrupt2V2Protocol;
@@ -33,6 +33,35 @@ extern EFI_HARDWARE_INTERRUPT2_PROTOCOL  gHardwareInterrupt2V2Protocol;
 STATIC UINTN  mGicInterruptInterfaceBase;
 STATIC UINTN  mGicDistributorBase;
 
+// Maximum Number of Interrupts
+STATIC UINTN                       mGicNumInterrupts;
+STATIC HARDWARE_INTERRUPT_HANDLER  *mRegisteredInterruptHandlers;
+
+/**
+  Check whether an interrupt source is supported by the GIC.
+
+  @param[in] Source  Interrupt source to check.
+
+  @retval TRUE   Source is within the supported interrupt range.
+  @retval FALSE  Source is outside the supported interrupt range.
+**/
+STATIC
+BOOLEAN
+EFIAPI
+GicIsValidSource (
+  IN HARDWARE_INTERRUPT_SOURCE  Source
+  )
+{
+  return Source < mGicNumInterrupts;
+}
+
+/**
+  Enable an interrupt in the GIC distributor.
+
+  @param[in] GicDistributorBase    Base address of the GIC distributor.
+  @param[in] GicRedistributorBase  Unused for GICv2.
+  @param[in] Source                Interrupt source, validated by the caller.
+**/
 STATIC
 VOID
 ArmGicEnableInterrupt (
@@ -55,6 +84,13 @@ ArmGicEnableInterrupt (
     );
 }
 
+/**
+  Disable an interrupt in the GIC distributor.
+
+  @param[in] GicDistributorBase    Base address of the GIC distributor.
+  @param[in] GicRedistributorBase  Unused for GICv2.
+  @param[in] Source                Interrupt source, validated by the caller.
+**/
 STATIC
 VOID
 ArmGicDisableInterrupt (
@@ -77,6 +113,16 @@ ArmGicDisableInterrupt (
     );
 }
 
+/**
+  Get the enable state of an interrupt in the GIC distributor.
+
+  @param[in] GicDistributorBase    Base address of the GIC distributor.
+  @param[in] GicRedistributorBase  Unused for GICv2.
+  @param[in] Source                Interrupt source, validated by the caller.
+
+  @retval TRUE   The interrupt is enabled.
+  @retval FALSE  The interrupt is disabled.
+**/
 STATIC
 BOOLEAN
 ArmGicIsInterruptEnabled (
@@ -118,7 +164,7 @@ GicV2EnableInterruptSource (
   IN HARDWARE_INTERRUPT_SOURCE        Source
   )
 {
-  if (Source >= mGicNumInterrupts) {
+  if (!GicIsValidSource (Source)) {
     ASSERT (FALSE);
     return EFI_UNSUPPORTED;
   }
@@ -146,7 +192,7 @@ GicV2DisableInterruptSource (
   IN HARDWARE_INTERRUPT_SOURCE        Source
   )
 {
-  if (Source >= mGicNumInterrupts) {
+  if (!GicIsValidSource (Source)) {
     ASSERT (FALSE);
     return EFI_UNSUPPORTED;
   }
@@ -176,7 +222,7 @@ GicV2GetInterruptSourceState (
   IN BOOLEAN                          *InterruptState
   )
 {
-  if (Source >= mGicNumInterrupts) {
+  if (!GicIsValidSource (Source)) {
     ASSERT (FALSE);
     return EFI_UNSUPPORTED;
   }
@@ -186,6 +232,14 @@ GicV2GetInterruptSourceState (
   return EFI_SUCCESS;
 }
 
+/**
+  Read the GICv2 interrupt acknowledge register.
+
+  @param[in] GicInterruptInterfaceBase  Base address of the GIC CPU interface.
+
+  @return The interrupt acknowledge register value, including the interrupt
+          ID and source CPU ID. A special interrupt ID may be returned.
+**/
 STATIC
 UINTN
 ArmGicV2AcknowledgeInterrupt (
@@ -196,6 +250,13 @@ ArmGicV2AcknowledgeInterrupt (
   return MmioRead32 (GicInterruptInterfaceBase + ARM_GIC_ICCIAR);
 }
 
+/**
+  Signal completion of an interrupt to the GICv2 CPU interface.
+
+  @param[in] GicInterruptInterfaceBase  Base address of the GIC CPU interface.
+  @param[in] Source                     Interrupt acknowledge register value
+                                        for the interrupt being completed.
+**/
 STATIC
 VOID
 ArmGicV2EndOfInterrupt (
@@ -226,7 +287,7 @@ GicV2EndOfInterrupt (
   IN HARDWARE_INTERRUPT_SOURCE        Source
   )
 {
-  if (Source >= mGicNumInterrupts) {
+  if (!GicIsValidSource (Source)) {
     ASSERT (FALSE);
     return EFI_UNSUPPORTED;
   }
@@ -267,7 +328,7 @@ GicV2IrqInterruptHandler (
     return;
   }
 
-  InterruptHandler = gRegisteredInterruptHandlers[GicInterrupt];
+  InterruptHandler = mRegisteredInterruptHandlers[GicInterrupt];
   if (InterruptHandler != NULL) {
     // Call the registered interrupt handler.
     InterruptHandler (GicInterrupt, SystemContext);
@@ -277,9 +338,44 @@ GicV2IrqInterruptHandler (
   }
 }
 
+/**
+  Register or unregister a handler for a GICv2 interrupt source.
+
+  Validate Source before indexing the registered interrupt handler array.
+
+  @param[in] This     Instance pointer for this protocol.
+  @param[in] Source   Hardware source of the interrupt.
+  @param[in] Handler  Interrupt handler to register. NULL unregisters the handler.
+
+  @retval EFI_SUCCESS            The handler was registered or unregistered.
+  @retval EFI_UNSUPPORTED        Source is not a supported interrupt source.
+  @retval EFI_INVALID_PARAMETER  Handler is NULL and no handler is registered.
+  @retval EFI_ALREADY_STARTED    A handler is already registered for Source.
+**/
+STATIC
+EFI_STATUS
+EFIAPI
+GicV2RegisterInterruptSource (
+  IN EFI_HARDWARE_INTERRUPT_PROTOCOL  *This,
+  IN HARDWARE_INTERRUPT_SOURCE        Source,
+  IN HARDWARE_INTERRUPT_HANDLER       Handler
+  )
+{
+  if (!GicIsValidSource (Source)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  return GicCommonRegisterInterruptSource (
+           This,
+           Source,
+           Handler,
+           &mRegisteredInterruptHandlers[Source]
+           );
+}
+
 // The protocol instance produced by this driver
 EFI_HARDWARE_INTERRUPT_PROTOCOL  gHardwareInterruptV2Protocol = {
-  RegisterInterruptSource,
+  GicV2RegisterInterruptSource,
   GicV2EnableInterruptSource,
   GicV2DisableInterruptSource,
   GicV2GetInterruptSourceState,
@@ -309,7 +405,11 @@ GicV2GetTriggerType (
   UINTN       Config1Bit;
   EFI_STATUS  Status;
 
-  Status = GicGetDistributorIcfgBaseAndBit (
+  if (!GicIsValidSource (Source)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  Status = GicCommonGetDistributorIcfgBaseAndBit (
              Source,
              &RegAddress,
              &Config1Bit
@@ -365,7 +465,11 @@ GicV2SetTriggerType (
     return EFI_UNSUPPORTED;
   }
 
-  Status = GicGetDistributorIcfgBaseAndBit (
+  if (!GicIsValidSource (Source)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  Status = GicCommonGetDistributorIcfgBaseAndBit (
              Source,
              &RegAddress,
              &Config1Bit
@@ -415,6 +519,11 @@ GicV2SetTriggerType (
   return EFI_SUCCESS;
 }
 
+/**
+  Enable interrupt forwarding from the GIC distributor.
+
+  @param[in] GicDistributorBase  Base address of the GIC distributor.
+**/
 STATIC
 VOID
 ArmGicEnableDistributor (
@@ -425,7 +534,7 @@ ArmGicEnableDistributor (
 }
 
 EFI_HARDWARE_INTERRUPT2_PROTOCOL  gHardwareInterrupt2V2Protocol = {
-  (HARDWARE_INTERRUPT2_REGISTER)RegisterInterruptSource,
+  (HARDWARE_INTERRUPT2_REGISTER)GicV2RegisterInterruptSource,
   (HARDWARE_INTERRUPT2_ENABLE)GicV2EnableInterruptSource,
   (HARDWARE_INTERRUPT2_DISABLE)GicV2DisableInterruptSource,
   (HARDWARE_INTERRUPT2_INTERRUPT_STATE)GicV2GetInterruptSourceState,
@@ -434,6 +543,11 @@ EFI_HARDWARE_INTERRUPT2_PROTOCOL  gHardwareInterrupt2V2Protocol = {
   GicV2SetTriggerType
 };
 
+/**
+  Enable the GICv2 CPU interface for the Non-Secure world.
+
+  @param[in] GicInterruptInterfaceBase  Base address of the GIC CPU interface.
+**/
 STATIC
 VOID
 ArmGicV2EnableInterruptInterface (
@@ -447,6 +561,11 @@ ArmGicV2EnableInterruptInterface (
   MmioWrite32 (GicInterruptInterfaceBase + ARM_GIC_ICCICR, 0x1);
 }
 
+/**
+  Disable the GICv2 CPU interface and clear its priority mask.
+
+  @param[in] GicInterruptInterfaceBase  Base address of the GIC CPU interface.
+**/
 STATIC
 VOID
 ArmGicV2DisableInterruptInterface (
@@ -490,7 +609,7 @@ GicV2ExitBootServicesEvent (
     if ((GicInterrupt & ARM_GIC_ICCIAR_ACKINTID) < mGicNumInterrupts) {
       GicV2EndOfInterrupt (&gHardwareInterruptV2Protocol, GicInterrupt);
     }
-  } while (!ARM_GIC_IS_SPECIAL_INTERRUPTS (GicInterrupt));
+  } while (!GicCommonSourceIsSpecialInterrupt (GicInterrupt));
 
   // Disable Gic Interface
   ArmGicV2DisableInterruptInterface (mGicInterruptInterfaceBase);
@@ -529,9 +648,28 @@ GicV2DxeInitialize (
   ASSERT (PcdGet64 (PcdGicInterruptInterfaceBase) <= MAX_UINTN);
   ASSERT (PcdGet64 (PcdGicDistributorBase) <= MAX_UINTN);
 
+  // Locate the CPU arch protocol - cannot fail because of DEPEX
+  Status = gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&gCpuArch);
+  ASSERT_EFI_ERROR (Status);
+
   mGicInterruptInterfaceBase = (UINTN)PcdGet64 (PcdGicInterruptInterfaceBase);
   mGicDistributorBase        = (UINTN)PcdGet64 (PcdGicDistributorBase);
-  mGicNumInterrupts          = ArmGicGetMaxNumInterrupts (mGicDistributorBase);
+
+  Status = gCpuArch->SetMemoryAttributes (gCpuArch, mGicDistributorBase, GICD_V2_SIZE, EFI_MEMORY_UC | EFI_MEMORY_XP);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "%a: Failed to map GICv2 distributor MMIO interface: %r\n", __func__, Status));
+    ASSERT_EFI_ERROR (Status);
+    return Status;
+  }
+
+  mGicNumInterrupts = ArmGicGetMaxNumInterrupts (mGicDistributorBase);
+
+  Status = gCpuArch->SetMemoryAttributes (gCpuArch, mGicInterruptInterfaceBase, GICC_V2_SIZE, EFI_MEMORY_UC | EFI_MEMORY_XP);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "%a: Failed to map GICv2 CPU MMIO interface: %r\n", __func__, Status));
+    ASSERT_EFI_ERROR (Status);
+    return Status;
+  }
 
   for (Index = 0; Index < mGicNumInterrupts; Index++) {
     GicV2DisableInterruptSource (&gHardwareInterruptV2Protocol, Index);
@@ -582,12 +720,20 @@ GicV2DxeInitialize (
   // Enable gic distributor
   ArmGicEnableDistributor (mGicDistributorBase);
 
-  Status = InstallAndRegisterInterruptService (
+  mRegisteredInterruptHandlers = AllocateZeroPool (mGicNumInterrupts * sizeof (HARDWARE_INTERRUPT_HANDLER));
+  if (mRegisteredInterruptHandlers == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = GicCommonInstallAndRegisterInterruptService (
              &gHardwareInterruptV2Protocol,
              &gHardwareInterrupt2V2Protocol,
              GicV2IrqInterruptHandler,
              GicV2ExitBootServicesEvent
              );
+  if (EFI_ERROR (Status)) {
+    FreePool (mRegisteredInterruptHandlers);
+  }
 
   return Status;
 }

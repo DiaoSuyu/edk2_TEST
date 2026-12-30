@@ -48,18 +48,55 @@ GetPlatformPpi (
 }
 
 /**
+  Decompress firmware volumes only until the DXE Core is found.
+
+**/
+STATIC
+VOID
+DecompressFvsUntilDxeCoreFound (
+  VOID
+  )
+{
+  UINTN                Instance;
+  EFI_PEI_FV_HANDLE    VolumeHandle;
+  EFI_PEI_FILE_HANDLE  FileHandle;
+  EFI_PEI_FV_HANDLE    DxeVolumeHandle;
+  EFI_PEI_FILE_HANDLE  DxeFileHandle;
+
+  if (!EFI_ERROR (FfsAnyFvFindFirstFile (EFI_FV_FILETYPE_DXE_CORE, &DxeVolumeHandle, &DxeFileHandle))) {
+    DEBUG ((DEBUG_INFO, "DXE Core already found, skipping FV decompression.\n\r"));
+    return;
+  }
+
+  for (Instance = 0; !EFI_ERROR (FfsFindNextVolume (Instance, &VolumeHandle)); Instance++) {
+    FileHandle = NULL;
+    DEBUG ((DEBUG_INFO, "Processing next firmware volume instance %u.\n\r", Instance));
+    while (!EFI_ERROR (FfsFindNextFile (EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE, VolumeHandle, &FileHandle))) {
+      FfsProcessFvFile (FileHandle, VolumeHandle);
+      DEBUG ((DEBUG_INFO, "Processed firmware volume image file.\n\r"));
+      if (!EFI_ERROR (FfsAnyFvFindFirstFile (EFI_FV_FILETYPE_DXE_CORE, &DxeVolumeHandle, &DxeFileHandle))) {
+        DEBUG ((DEBUG_INFO, "DXE Core found, stopping FV decompression.\n\r"));
+        return;
+      }
+    }
+  }
+}
+
+/**
   SEC main routine.
 
   @param[in]  UefiMemoryBase  Start of the PI/UEFI memory region
   @param[in]  StackBase      Start of the stack
   @param[in]  StartTimeStamp  Timer value at start of execution
+  @param[in]  TransferListBaseAddr  Base address of the Transfer List
 **/
 STATIC
 VOID
 SecMain (
   IN  UINTN   UefiMemoryBase,
   IN  UINTN   StackBase,
-  IN  UINT64  StartTimeStamp
+  IN  UINT64  StartTimeStamp,
+  IN  UINTN   TransferListBaseAddr
   )
 {
   EFI_HOB_HANDOFF_INFO_TABLE  *HobList;
@@ -71,6 +108,8 @@ SecMain (
   UINTN                       CharCount;
   UINTN                       StacksSize;
   FIRMWARE_SEC_PERFORMANCE    Performance;
+  VOID                        *TransferListBase;
+  UINTN                       *TransferListHobData;
 
   // If ensure the FD is either part of the System Memory or totally outside of the System Memory (XIP)
   ASSERT (
@@ -134,6 +173,25 @@ SecMain (
     }
   }
 
+  // Dump the Transfer List
+  TransferListBase = (VOID *)TransferListBaseAddr;
+  if (TransferListBase != NULL) {
+    if (TransferListCheckHeader (TransferListBase) != TRANSFER_LIST_OPS_INVALID) {
+      DEBUG_CODE_BEGIN ();
+      TransferListDump (TransferListBase);
+      DEBUG_CODE_END ();
+
+      TransferListHobData = BuildGuidHob (&gArmTransferListHobGuid, sizeof (*TransferListHobData));
+      ASSERT (TransferListHobData != NULL);
+
+      *TransferListHobData = (UINTN)TransferListBase;
+    } else {
+      DEBUG ((DEBUG_ERROR, "%a: No valid operations possible on TransferList found @ 0x%p\n", __func__, TransferListBase));
+    }
+  } else {
+    DEBUG ((DEBUG_INFO, "%a: No TransferList found, continuing boot\n", __func__));
+  }
+
   // Store timer value logged at the beginning of firmware image execution
   Performance.ResetEnd = GetTimeInNanoSecond (StartTimeStamp);
 
@@ -153,12 +211,15 @@ SecMain (
   // SEC phase needs to run library constructors by hand.
   ProcessLibraryConstructorList ();
 
-  // Assume the FV that contains the SEC (our code) also contains a compressed FV.
-  Status = DecompressFirstFv ();
+  // Decompress firmware volumes and load the DXE Core
+  DecompressFvsUntilDxeCoreFound ();
+
+  Status = MeasurePeilessSec ();
   ASSERT_EFI_ERROR (Status);
 
   // Load the DXE Core and transfer control to it
   Status = LoadDxeCoreFromFv (NULL, 0);
+  DEBUG ((DEBUG_ERROR, "Failed to load DXE Core from any FV\n"));
   ASSERT_EFI_ERROR (Status);
 }
 
@@ -167,11 +228,13 @@ SecMain (
 
   @param[in]  UefiMemoryBase  Start of the PI/UEFI memory region
   @param[in]  StackBase       Start of the stack
+  @param[in]  TransferListBaseAddr  Base address of the Transfer List
 **/
 VOID
 CEntryPoint (
   IN  UINTN  UefiMemoryBase,
-  IN  UINTN  StackBase
+  IN  UINTN  StackBase,
+  IN  UINTN  TransferListBaseAddr
   )
 {
   UINT64  StartTimeStamp;
@@ -198,7 +261,7 @@ CEntryPoint (
     FixedPcdGet32 (PcdSystemMemoryUefiRegionSize)
     );
 
-  SecMain (UefiMemoryBase, StackBase, StartTimeStamp);
+  SecMain (UefiMemoryBase, StackBase, StartTimeStamp, TransferListBaseAddr);
 
   // DXE Core should always load and never return
   ASSERT (FALSE);

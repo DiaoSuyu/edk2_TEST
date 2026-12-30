@@ -55,8 +55,8 @@ ConvertRuntimeMemoryRangeAddresses (
 /**
   Sets the runtime memory range attributes.
 
-  The EFI_MEMORY_RUNTIME attribute is set for each PRM_RUNTIME_MMIO_RANGE present
-  in the buffer provided.
+  The EFI_MEMORY_RUNTIME and EFI_MEMORY_XP attributes are set for each
+  PRM_RUNTIME_MMIO_RANGE present in the buffer provided.
 
   @param[in]  RuntimeMmioRanges     A pointer to a PRM_RUNTIME_MMIO_RANGES buffer.
 
@@ -87,7 +87,7 @@ SetRuntimeMemoryRangeAttributes (
       ));
     DEBUG ((
       DEBUG_INFO,
-      "      %a %a: Physical address = 0x%016x. Length = 0x%x.\n",
+      "      %a %a: Physical address = 0x%016llx. Length = 0x%x.\n",
       _DBGMSGID_,
       __func__,
       RuntimeMmioRanges->Range[Index].PhysicalBaseAddress,
@@ -100,12 +100,17 @@ SetRuntimeMemoryRangeAttributes (
 
     Status2 = EFI_NOT_FOUND;
     Status  = gDS->GetMemorySpaceDescriptor (RuntimeMmioRanges->Range[Index].PhysicalBaseAddress, &Descriptor);
-    if (!EFI_ERROR (Status) &&
-        (
-         ((Descriptor.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo) && (Descriptor.GcdMemoryType != EfiGcdMemoryTypeReserved)) ||
-         ((Descriptor.Length & EFI_PAGE_MASK) != 0)
-        )
-        )
+    if (!EFI_ERROR (Status) && (Descriptor.GcdMemoryType == EfiGcdMemoryTypeNonExistent)) {
+      // The MMIO range was found in the GCD, but is non-existent. We need to add this MMIO range to the GCD so that
+      // the PRM module can use it. As such, mark it as not found, as the behavior we want is the same as in that
+      // case.
+      Status = EFI_NOT_FOUND;
+    } else if (!EFI_ERROR (Status) &&
+               (
+                ((Descriptor.GcdMemoryType != EfiGcdMemoryTypeMemoryMappedIo) && (Descriptor.GcdMemoryType != EfiGcdMemoryTypeReserved)) ||
+                ((Descriptor.Length & EFI_PAGE_MASK) != 0)
+               )
+               )
     {
       Status2 =  gDS->RemoveMemorySpace (
                         RuntimeMmioRanges->Range[Index].PhysicalBaseAddress,
@@ -118,7 +123,7 @@ SetRuntimeMemoryRangeAttributes (
                       EfiGcdMemoryTypeMemoryMappedIo,
                       RuntimeMmioRanges->Range[Index].PhysicalBaseAddress,
                       (UINT64)RuntimeMmioRanges->Range[Index].Length,
-                      EFI_MEMORY_UC | EFI_MEMORY_RUNTIME
+                      EFI_MEMORY_UC | EFI_MEMORY_RUNTIME | EFI_MEMORY_XP
                       );
       ASSERT_EFI_ERROR (Status);
 
@@ -139,7 +144,7 @@ SetRuntimeMemoryRangeAttributes (
     if (EFI_ERROR (Status)) {
       DEBUG ((
         DEBUG_ERROR,
-        "      %a %a: Error [%r] finding descriptor for runtime memory range 0x%016x.\n",
+        "      %a %a: Error [%r] finding descriptor for runtime memory range 0x%016llx.\n",
         _DBGMSGID_,
         __func__,
         Status,
@@ -148,32 +153,52 @@ SetRuntimeMemoryRangeAttributes (
       continue;
     }
 
-    if ((Descriptor.Attributes & EFI_MEMORY_RUNTIME) != 0) {
+    if ((Descriptor.Capabilities & EFI_MEMORY_XP) == 0) {
+      Status = gDS->SetMemorySpaceCapabilities (
+                      RuntimeMmioRanges->Range[Index].PhysicalBaseAddress,
+                      (UINT64)RuntimeMmioRanges->Range[Index].Length,
+                      Descriptor.Capabilities | EFI_MEMORY_XP
+                      );
+      ASSERT_EFI_ERROR (Status);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((
+          DEBUG_ERROR,
+          "      %a %a: Error [%r] enabling XP capability for runtime memory range 0x%016llx.\n",
+          _DBGMSGID_,
+          __func__,
+          Status,
+          RuntimeMmioRanges->Range[Index].PhysicalBaseAddress
+          ));
+        continue;
+      }
+    }
+
+    if ((Descriptor.Attributes & (EFI_MEMORY_RUNTIME | EFI_MEMORY_XP | EFI_MEMORY_RP | EFI_MEMORY_RO)) ==
+        (EFI_MEMORY_RUNTIME | EFI_MEMORY_XP))
+    {
       continue;
     }
 
-    // The memory space descriptor access attributes are not accurate. Don't pass
-    // in access attributes so SetMemorySpaceAttributes() doesn't update them.
-    // EFI_MEMORY_RUNTIME is not a CPU arch attribute, so calling
-    // SetMemorySpaceAttributes() with only it set will not clear existing page table
-    // attributes for this region, such as EFI_MEMORY_XP
+    // PRM requires read/write access to runtime MMIO, but the range must never
+    // remain executable. Preserve cache attributes explicitly because XP bypasses
+    // the GCD path that preserves attributes for runtime-only updates.
     Status = gDS->SetMemorySpaceAttributes (
                     RuntimeMmioRanges->Range[Index].PhysicalBaseAddress,
                     (UINT64)RuntimeMmioRanges->Range[Index].Length,
-                    EFI_MEMORY_RUNTIME
+                    EFI_MEMORY_RUNTIME | (Descriptor.Attributes & EFI_CACHE_ATTRIBUTE_MASK) | EFI_MEMORY_XP
                     );
     ASSERT_EFI_ERROR (Status);
     if (EFI_ERROR (Status)) {
       DEBUG ((
         DEBUG_ERROR,
-        "      %a %a: Error [%r] setting descriptor for runtime memory range 0x%016x.\n",
+        "      %a %a: Error [%r] setting descriptor for runtime memory range 0x%016llx.\n",
         _DBGMSGID_,
         __func__,
         Status,
         RuntimeMmioRanges->Range[Index].PhysicalBaseAddress
         ));
     } else {
-      DEBUG ((DEBUG_INFO, "      %a %a: Successfully set runtime attribute for the MMIO range.\n", _DBGMSGID_, __func__));
+      DEBUG ((DEBUG_INFO, "%a %a: Successfully set runtime and XP attributes for the MMIO range.\n", _DBGMSGID_, __func__));
     }
   }
 }
@@ -370,7 +395,7 @@ PrmConfigVirtualAddressChangeEvent (
   The PRM Config END_OF_DXE protocol notification event handler.
 
   Finds all of the PRM_CONFIG_PROTOCOL instances installed at end of DXE and
-  marks all PRM_RUNTIME_MMIO_RANGE entries as EFI_MEMORY_RUNTIME.
+  marks all PRM_RUNTIME_MMIO_RANGE entries as EFI_MEMORY_RUNTIME and EFI_MEMORY_XP.
 
   @param[in]  Event           Event whose notification function is being invoked.
   @param[in]  Context         The pointer to the notification function's context,

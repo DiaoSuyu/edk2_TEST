@@ -1,11 +1,13 @@
 /** @file
   SRAT Table Generator
 
-  Copyright (c) 2019 - 2020, Arm Limited. All rights reserved.
+  Copyright (c) 2019 - 2026, Arm Limited. All rights reserved.
+  Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
   @par Reference(s):
-  - ACPI 6.3 Specification, January 2019
+  - ACPI 6.7 Specification.
 
   @par Glossary:
   - Cm or CM   - Configuration Manager
@@ -22,7 +24,10 @@
 #include <AcpiTableGenerator.h>
 #include <ConfigurationManagerObject.h>
 #include <ConfigurationManagerHelper.h>
+#include <MetadataHelpers.h>
+#include <Library/CmObjHelperLib.h>
 #include <Library/TableHelperLib.h>
+#include <Library/MetadataHandlerLib.h>
 #include <Protocol/ConfigurationManagerProtocol.h>
 
 #include "SratGenerator.h"
@@ -124,7 +129,9 @@ AddMemoryAffinity (
   IN       UINT32                                               MemAffCount
   )
 {
+  EFI_STATUS                              Status;
   EFI_ACPI_6_3_MEMORY_AFFINITY_STRUCTURE  *MemAff;
+  UINT32                                  ProximityDomain;
 
   ASSERT (Srat != NULL);
   ASSERT (MemAffInfo != NULL);
@@ -137,15 +144,28 @@ AddMemoryAffinity (
 
     MemAff->Type            = EFI_ACPI_6_3_MEMORY_AFFINITY;
     MemAff->Length          = sizeof (EFI_ACPI_6_3_MEMORY_AFFINITY_STRUCTURE);
-    MemAff->ProximityDomain = MemAffInfo->ProximityDomain;
     MemAff->Reserved1       = EFI_ACPI_RESERVED_WORD;
     MemAff->AddressBaseLow  = (UINT32)(MemAffInfo->BaseAddress & MAX_UINT32);
-    MemAff->AddressBaseHigh = (UINT32)(MemAffInfo->BaseAddress >> 32);
+    MemAff->AddressBaseHigh = (UINT32)RShiftU64 (MemAffInfo->BaseAddress, 32);
     MemAff->LengthLow       = (UINT32)(MemAffInfo->Length & MAX_UINT32);
-    MemAff->LengthHigh      = (UINT32)(MemAffInfo->Length >> 32);
+    MemAff->LengthHigh      = (UINT32)RShiftU64 (MemAffInfo->Length, 32);
     MemAff->Reserved2       = EFI_ACPI_RESERVED_DWORD;
     MemAff->Flags           = MemAffInfo->Flags;
     MemAff->Reserved3       = EFI_ACPI_RESERVED_QWORD;
+
+    Status = GetProximityDomainId (
+               CfgMgrProtocol,
+               MemAffInfo->ProximityDomain,
+               MemAffInfo->ProximityDomainToken,
+               &ProximityDomain
+               );
+    if (EFI_ERROR (Status)) {
+      ASSERT_EFI_ERROR (Status);
+      return Status;
+    }
+
+    // Needed as the field is not 32-bits aligned.
+    MemAff->ProximityDomain = ProximityDomain;
 
     // Next
     MemAff++;
@@ -204,7 +224,17 @@ AddGenericInitiatorAffinity (
       sizeof (EFI_ACPI_6_3_GENERIC_INITIATOR_AFFINITY_STRUCTURE);
     GenInitAff->Reserved1        = EFI_ACPI_RESERVED_WORD;
     GenInitAff->DeviceHandleType = GenInitAffInfo->DeviceHandleType;
-    GenInitAff->ProximityDomain  = GenInitAffInfo->ProximityDomain;
+
+    Status = GetProximityDomainId (
+               CfgMgrProtocol,
+               GenInitAffInfo->ProximityDomain,
+               GenInitAffInfo->ProximityDomainToken,
+               &GenInitAff->ProximityDomain
+               );
+    if (EFI_ERROR (Status)) {
+      ASSERT_EFI_ERROR (Status);
+      return Status;
+    }
 
     if (GenInitAffInfo->DeviceHandleToken == CM_NULL_TOKEN) {
       DEBUG ((
@@ -593,9 +623,9 @@ ACPI_TABLE_GENERATOR  SratGenerator = {
   // Generator Description
   L"ACPI.STD.SRAT.GENERATOR",
   // ACPI Table Signature
-  EFI_ACPI_6_3_SYSTEM_RESOURCE_AFFINITY_TABLE_SIGNATURE,
+  EFI_ACPI_6_7_SYSTEM_RESOURCE_AFFINITY_TABLE_SIGNATURE,
   // ACPI Table Revision supported by this Generator
-  EFI_ACPI_6_3_SYSTEM_RESOURCE_AFFINITY_TABLE_REVISION,
+  EFI_ACPI_6_7_SYSTEM_RESOURCE_AFFINITY_TABLE_REVISION,
   // Minimum supported ACPI Table Revision
   EFI_ACPI_6_3_SYSTEM_RESOURCE_AFFINITY_TABLE_REVISION,
   // Creator ID

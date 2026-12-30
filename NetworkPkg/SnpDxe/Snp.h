@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _SNP_H_
-#define _SNP_H_
+#pragma once
 
 #include <Uefi.h>
 
@@ -87,7 +86,7 @@ typedef struct {
   // these will be used if the user buffers are above 4GB limit (instead of
   // mapping the user buffers)
   //
-  UINT8                          *ReceiveBufffer;
+  UINT8                          *ReceiveBuffer;
   VOID                           *ReceiveBufferUnmap;
   UINT8                          *FillHeaderBuffer;
   VOID                           *FillHeaderBufferUnmap;
@@ -100,7 +99,7 @@ typedef struct {
   // Buffers for command descriptor block, command parameter block
   // and data block.
   //
-  PXE_CDB                        Cdb;
+  PXE_CDB                        *Cdb;
   VOID                           *Cpb;
   VOID                           *CpbUnmap;
   VOID                           *Db;
@@ -1028,5 +1027,3 @@ SnpWaitForPacketNotify (
   );
 
 #define SNP_MEM_PAGES(x)  (((x) - 1) / 4096 + 1)
-
-#endif /*  _SNP_H_  */

@@ -1,14 +1,15 @@
 /** @file
   Header file for Terminal driver.
 
+Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.<BR>
 Copyright (c) 2006 - 2019, Intel Corporation. All rights reserved.<BR>
 Copyright (C) 2016 Silicon Graphics, Inc. All rights reserved.<BR>
+Copyright (c) 2025, Loongson Technology Corporation Limited. All rights reserved.<BR>
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _TERMINAL_H_
-#define _TERMINAL_H_
+#pragma once
 
 #include <Uefi.h>
 
@@ -16,6 +17,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Guid/PcAnsi.h>
 #include <Guid/TtyTerm.h>
 #include <Guid/StatusCodeDataTypeVariable.h>
+#include <Guid/MdeModuleHii.h>
 
 #include <Protocol/SimpleTextOut.h>
 #include <Protocol/SerialIo.h>
@@ -96,7 +98,8 @@ typedef struct {
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL    SimpleTextOutput;
   EFI_SIMPLE_TEXT_OUTPUT_MODE        SimpleTextOutputMode;
   TERMINAL_CONSOLE_MODE_DATA         *TerminalConsoleModeData;
-  UINTN                              SerialInTimeOut;
+  UINT32                             SerialInTimeOut; ///< Effective timeout reported by Serial I/O, in microseconds.
+  UINT64                             TimerIntervalIn100ns;
   RAW_DATA_FIFO                      *RawFiFo;
   UNICODE_FIFO                       *UnicodeFiFo;
   EFI_KEY_FIFO                       *EfiKeyFiFo;
@@ -160,8 +163,10 @@ typedef union {
 #define FOREGROUND_CONTROL_OFFSET  6
 #define BACKGROUND_CONTROL_OFFSET  11
 #define ROW_OFFSET                 2
-#define COLUMN_OFFSET              5
+#define COLUMN_OFFSET              6
 #define FW_BACK_OFFSET             2
+#define RESIZE_ROW_OFFSET          4
+#define RESIZE_COLUMN_OFFSET       8
 
 typedef struct {
   UINT16    Unicode;
@@ -237,7 +242,7 @@ TerminalConInReadKeyStroke (
 /**
   Check if the key already has been registered.
 
-  @param  RegsiteredData           A pointer to a buffer that is filled in with the
+  @param  RegisteredData           A pointer to a buffer that is filled in with the
                                    keystroke state data for the key that was
                                    registered.
   @param  InputData                A pointer to a buffer that is filled in with the
@@ -250,7 +255,7 @@ TerminalConInReadKeyStroke (
 **/
 BOOLEAN
 IsKeyRegistered (
-  IN EFI_KEY_DATA  *RegsiteredData,
+  IN EFI_KEY_DATA  *RegisteredData,
   IN EFI_KEY_DATA  *InputData
   );
 
@@ -1249,8 +1254,8 @@ UnicodeToEfiKey (
   );
 
 /**
-  Check if input string is valid Ascii string, valid EFI control characters
-  or valid text graphics.
+  Check if input string is valid Ascii string, valid EFI control characters,
+  wide/narrow character or valid text graphics.
 
   @param  TerminalDevice          The terminal device.
   @param  WString                 The input string.
@@ -1451,4 +1456,29 @@ KeyNotifyProcessHandler (
   IN  VOID       *Context
   );
 
-#endif
+/**
+  Calculate the per-character Serial I/O timeout, allowing two frame times.
+
+  @param[in] Mode  Current serial I/O mode, or NULL if unavailable.
+
+  @return Timeout in microseconds, rounded up, or zero to request the device
+          default if the baud rate or framing is unknown.
+**/
+UINT32
+CalculateSerialTimeoutInUs (
+  IN CONST EFI_SERIAL_IO_MODE  *Mode OPTIONAL
+  );
+
+/**
+  Calculate the time to fill half the serial receive FIFO. KEYBOARD_TIMER_INTERVAL
+  is returned if the mode is invalid, or the frame size is undetermined, or the
+  calculated interval exceeds KEYBOARD_TIMER_INTERVAL.
+
+  @param[in] Mode  Current serial I/O mode, or NULL if unavailable.
+
+  @return Polling interval in 100 ns units.
+**/
+UINT64
+CalculateTimerIntervalIn100ns (
+  IN CONST EFI_SERIAL_IO_MODE  *Mode OPTIONAL
+  );

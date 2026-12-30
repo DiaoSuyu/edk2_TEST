@@ -73,6 +73,7 @@ class Settings(CiBuildSettingsManager, UpdateSettingsManager, SetupSettingsManag
                 "EmulatorPkg",
                 "IntelFsp2Pkg",
                 "IntelFsp2WrapperPkg",
+                "ManageabilityPkg",
                 "MdePkg",
                 "MdeModulePkg",
                 "NetworkPkg",
@@ -81,7 +82,6 @@ class Settings(CiBuildSettingsManager, UpdateSettingsManager, SetupSettingsManag
                 "UefiCpuPkg",
                 "FmpDevicePkg",
                 "ShellPkg",
-                "SignedCapsulePkg",
                 "StandaloneMmPkg",
                 "FatPkg",
                 "CryptoPkg",
@@ -90,7 +90,8 @@ class Settings(CiBuildSettingsManager, UpdateSettingsManager, SetupSettingsManag
                 "OvmfPkg",
                 "RedfishPkg",
                 "SourceLevelDebugPkg",
-                "UefiPayloadPkg"
+                "UefiPayloadPkg",
+                "TcgTpmPkg"
                 )
 
     def GetArchitecturesSupported(self):
@@ -98,7 +99,6 @@ class Settings(CiBuildSettingsManager, UpdateSettingsManager, SetupSettingsManag
         return (
                 "IA32",
                 "X64",
-                "ARM",
                 "AARCH64",
                 "RISCV64",
                 "LOONGARCH64")
@@ -210,6 +210,10 @@ class Settings(CiBuildSettingsManager, UpdateSettingsManager, SetupSettingsManag
             "CryptoPkg/Library/MbedTlsLib/mbedtls", False))
         rs.append(RequiredSubmodule(
             "SecurityPkg/DeviceSecurity/SpdmLib/libspdm", False))
+        rs.append(RequiredSubmodule(
+            "TcgTpmPkg/Library/TpmLib/TPM", False))
+        rs.append(RequiredSubmodule(
+            "MdePkg/Library/ArmTransferListLib/libtl", False))
         return rs
 
     def GetName(self):

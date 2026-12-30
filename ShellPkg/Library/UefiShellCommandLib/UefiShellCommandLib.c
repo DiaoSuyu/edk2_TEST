@@ -398,7 +398,11 @@ ShellCommandIsCommandOnInternalList (
         ; Node = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)GetNextNode (&mCommandList.Link, &Node->Link)
         )
   {
-    ASSERT (Node->CommandString != NULL);
+    if (Node->CommandString == NULL) {
+      ASSERT (FALSE);
+      continue;
+    }
+
     if (gUnicodeCollation->StriColl (
                              gUnicodeCollation,
                              (CHAR16 *)CommandString,
@@ -485,7 +489,11 @@ ShellCommandGetInternalCommandHelp (
         ; Node = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)GetNextNode (&mCommandList.Link, &Node->Link)
         )
   {
-    ASSERT (Node->CommandString != NULL);
+    if (Node->CommandString == NULL) {
+      ASSERT (FALSE);
+      continue;
+    }
+
     if (gUnicodeCollation->StriColl (
                              gUnicodeCollation,
                              (CHAR16 *)CommandString,
@@ -565,7 +573,8 @@ ShellCommandGetCommandHelp (
   @retval  RETURN_OUT_OF_RESOURCES  There are not enough resources available to
                                     register the shell command.
   @retval RETURN_UNSUPPORTED        the ShellMinSupportLevel was higher than the
-                                    currently allowed support level.
+                                    currently allowed support level, or one or
+                                    more required protocols could not be found.
   @retval RETURN_ALREADY_STARTED    The CommandString represents a command that
                                     is already registered.  Only 1 handler set for
                                     a given command is allowed.
@@ -604,6 +613,10 @@ ShellCommandRegisterCommandName (
   ASSERT (GetManFileName != NULL);
   ASSERT (CommandHandler != NULL);
   ASSERT (ProfileName    != NULL);
+
+  if (gUnicodeCollation == NULL) {
+    return (RETURN_UNSUPPORTED);
+  }
 
   //
   // check for shell support level
@@ -672,23 +685,25 @@ ShellCommandRegisterCommandName (
     //
     // Get Lexical Comparison Value between PrevCommand and Command list entry
     //
-    LexicalMatchValue = gUnicodeCollation->StriColl (
-                                             gUnicodeCollation,
-                                             PrevCommand->CommandString,
-                                             Command->CommandString
-                                             );
+    if ((PrevCommand->CommandString != NULL) && (Command->CommandString != NULL)) {
+      LexicalMatchValue = gUnicodeCollation->StriColl (
+                                               gUnicodeCollation,
+                                               PrevCommand->CommandString,
+                                               Command->CommandString
+                                               );
 
-    //
-    // Swap PrevCommand and Command list entry if PrevCommand list entry
-    // is alphabetically greater than Command list entry
-    //
-    if (LexicalMatchValue > 0) {
-      Command = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)SwapListEntries (&PrevCommand->Link, &Command->Link);
-    } else if (LexicalMatchValue < 0) {
       //
-      // PrevCommand entry is lexically lower than Command entry
+      // Swap PrevCommand and Command list entry if PrevCommand list entry
+      // is alphabetically greater than Command list entry
       //
-      break;
+      if (LexicalMatchValue > 0) {
+        Command = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)SwapListEntries (&PrevCommand->Link, &Command->Link);
+      } else if (LexicalMatchValue < 0) {
+        //
+        // PrevCommand entry is lexically lower than Command entry
+        //
+        break;
+      }
     }
   }
 
@@ -758,7 +773,11 @@ ShellCommandRunCommandHandler (
         ; Node = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)GetNextNode (&mCommandList.Link, &Node->Link)
         )
   {
-    ASSERT (Node->CommandString != NULL);
+    if (Node->CommandString == NULL) {
+      ASSERT (FALSE);
+      continue;
+    }
+
     if (gUnicodeCollation->StriColl (
                              gUnicodeCollation,
                              (CHAR16 *)CommandString,
@@ -831,7 +850,11 @@ ShellCommandGetManFileNameHandler (
         ; Node = (SHELL_COMMAND_INTERNAL_LIST_ENTRY *)GetNextNode (&mCommandList.Link, &Node->Link)
         )
   {
-    ASSERT (Node->CommandString != NULL);
+    if (Node->CommandString == NULL) {
+      ASSERT (FALSE);
+      continue;
+    }
+
     if (gUnicodeCollation->StriColl (
                              gUnicodeCollation,
                              (CHAR16 *)CommandString,
@@ -879,6 +902,7 @@ ShellCommandGetCommandList (
   @retval  RETURN_SUCCESS           The handlers were registered.
   @retval  RETURN_OUT_OF_RESOURCES  There are not enough resources available to
                                     register the shell command.
+  @retval  RETURN_UNSUPPORTED       One or more required protocols could not be found.
 **/
 RETURN_STATUS
 EFIAPI
@@ -897,6 +921,10 @@ ShellCommandRegisterAlias (
   //
   ASSERT (Command != NULL);
   ASSERT (Alias   != NULL);
+
+  if (gUnicodeCollation == NULL) {
+    return RETURN_UNSUPPORTED;
+  }
 
   //
   // allocate memory for new struct
@@ -1960,7 +1988,7 @@ DumpHex (
 
     Val[Index * 3] = 0;
     Str[Index]     = 0;
-    ShellPrintEx (-1, -1, L"%*a%08X: %-48a *%a*\r\n", Indent, "", Offset, Val, Str);
+    ShellPrintDefaultEx (L"%*a%08X: %-48a *%a*\r\n", Indent, "", Offset, Val, Str);
 
     Data     += Size;
     Offset   += Size;

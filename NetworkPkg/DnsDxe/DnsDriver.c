@@ -95,7 +95,7 @@ DnsCreateInstance (
 
   DnsIns->Signature = DNS_INSTANCE_SIGNATURE;
   InitializeListHead (&DnsIns->Link);
-  DnsIns->State     = DNS_STATE_UNCONFIGED;
+  DnsIns->State     = DNS_STATE_UNCONFIGURED;
   DnsIns->InDestroy = FALSE;
   DnsIns->Service   = Service;
 
@@ -236,8 +236,7 @@ DnsCreateService (
   EFI_STATUS   Status;
   DNS_SERVICE  *DnsSb;
 
-  Status = EFI_SUCCESS;
-  DnsSb  = NULL;
+  DnsSb = NULL;
 
   *Service = NULL;
 
@@ -427,8 +426,6 @@ DnsDriverEntryPoint (
   )
 {
   EFI_STATUS  Status;
-
-  Status = EFI_SUCCESS;
 
   //
   // Install the Dns4 Driver Binding Protocol.

@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef _TCP_PROTO_H_
-#define _TCP_PROTO_H_
+#pragma once
 
 ///
 /// Tcp states don't change their order. It is used as an
@@ -82,7 +81,7 @@
 #define TCP_TIMER_2MSL       5                      ///< TIME_WAIT timer.
 #define TCP_TIMER_NUMBER     6                      ///< The total number of the TCP timer.
 #define TCP_TICK             200                    ///< Every TCP tick is 200ms.
-#define TCP_TICK_HZ          5                      ///< The frequence of TCP tick.
+#define TCP_TICK_HZ          5                      ///< The frequency of TCP tick.
 #define TCP_RTT_SHIFT        3                      ///< SRTT & RTTVAR scaled by 8.
 #define TCP_RTO_MIN          TCP_TICK_HZ            ///< The minimum value of RTO.
 #define TCP_RTO_MAX          (TCP_TICK_HZ * 60)     ///< The maximum value of RTO.
@@ -237,7 +236,7 @@ struct _TCP_CONTROL_BLOCK {
   TCP_PEER            LocalEnd;  ///< Local endpoint.
   TCP_PEER            RemoteEnd; ///< Remote endpoint.
 
-  LIST_ENTRY          SndQue;   ///< Retxmission queue.
+  LIST_ENTRY          SndQue;   ///< Retransmission queue.
   LIST_ENTRY          RcvQue;   ///< Reassemble queue.
   UINT32              CtrlFlag; ///< Control flags, such as NO_NAGLE.
   INT32               Error;    ///< Soft error status, such as TCP_CONNECT_RESET.
@@ -247,7 +246,7 @@ struct _TCP_CONTROL_BLOCK {
   //
   UINT8               State;      ///< TCP state, such as SYN_SENT, LISTEN.
   UINT8               DelayedAck; ///< Number of delayed ACKs.
-  UINT16              HeadSum;    ///< Checksum of the fixed parts of pesudo
+  UINT16              HeadSum;    ///< Checksum of the fixed parts of pseudo
                                   ///< header: Src IP, Dst IP, 0, Protocol,
                                   ///< do not include the TCP length.
 
@@ -280,8 +279,8 @@ struct _TCP_CONTROL_BLOCK {
   // RFC7323 defined variables, about window scale,
   // timestamp and PAWS
   //
-  UINT8               SndWndScale; ///< Wndscale received from the peer.
-  UINT8               RcvWndScale; ///< Wndscale used to scale local buffer.
+  UINT8               SndWndScale; ///< Window scale received from the peer.
+  UINT8               RcvWndScale; ///< Window scale used to scale local buffer.
   UINT32              TsRecent;    ///< TsRecent to echo to the remote peer.
   UINT32              TsRecentAge; ///< When this TsRecent is updated.
 
@@ -336,5 +335,3 @@ struct _TCP_CONTROL_BLOCK {
   IP_IO_IP_INFO       *IpInfo;      ///< Pointer reference to Ip used to send pkt
   UINT32              Tick;         ///< 1 tick = 200ms
 };
-
-#endif

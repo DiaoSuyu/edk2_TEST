@@ -9,8 +9,7 @@
 
 **/
 
-#ifndef _MM_CORE_H_
-#define _MM_CORE_H_
+#pragma once
 
 #include <PiMm.h>
 #include <StandaloneMm.h>
@@ -47,8 +46,12 @@
 #include <Library/PeCoffGetEntryPointLib.h>
 #include <Library/StandaloneMmMemLib.h>
 #include <Library/HobLib.h>
+#include <Library/PerformanceLib.h>
+#include <Library/SafeIntLib.h>
 
 #include "StandaloneMmCorePrivateData.h"
+
+extern EFI_MM_SYSTEM_TABLE  *mMemoryAllocationMmst;
 
 //
 // Used to build a table of MMI Handlers that the MM Core registers
@@ -1022,5 +1025,3 @@ VOID
 MmFreeShadowedFvs (
   VOID
   );
-
-#endif

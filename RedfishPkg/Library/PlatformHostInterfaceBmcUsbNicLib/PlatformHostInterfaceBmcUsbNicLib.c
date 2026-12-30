@@ -3,6 +3,7 @@
   of USB NIC Device exposed by BMC.
 
   Copyright (C) 2023 Advanced Micro Devices, Inc. All rights reserved.
+  Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -1036,7 +1037,6 @@ IdentifyUsbNicBmcChannel (
   IN EFI_DEVICE_PATH_PROTOCOL  *UsbDevicePath
   )
 {
-  UINTN                            Index;
   EFI_STATUS                       Status;
   EFI_SIMPLE_NETWORK_PROTOCOL      *Snp;
   EFI_USB_IO_PROTOCOL              *UsbIo;
@@ -1080,12 +1080,7 @@ IdentifyUsbNicBmcChannel (
     (VOID *)&Snp->Mode->CurrentAddress,
     BmcUsbNic->MacAddressSize
     );
-  DEBUG ((DEBUG_REDFISH_HOST_INTERFACE, "    MAC address (in size %d) for this SNP instance:\n", BmcUsbNic->MacAddressSize));
-  for (Index = 0; Index < BmcUsbNic->MacAddressSize; Index++) {
-    DEBUG ((DEBUG_REDFISH_HOST_INTERFACE, "%02x ", *(BmcUsbNic->MacAddress + Index)));
-  }
-
-  DEBUG ((DEBUG_REDFISH_HOST_INTERFACE, "\n"));
+  DUMP_HEX (DEBUG_REDFISH_HOST_INTERFACE, 0, BmcUsbNic->MacAddress, BmcUsbNic->MacAddressSize, "    MAC address (in size %d) for this SNP instance: ", BmcUsbNic->MacAddressSize);
   BmcUsbNic->ThisSnp   = Snp;
   BmcUsbNic->ThisUsbIo = UsbIo;
 
@@ -1365,4 +1360,21 @@ RedfishPlatformHostInterfaceNotification (
 
   DEBUG ((DEBUG_ERROR, "%a: Something wrong when look for BMC USB NIC.\n", __func__));
   return Status;
+}
+
+/**
+  Get USB device serial number.
+
+  @param[out] SerialNumber    Pointer to retrieve complete serial number.
+                              It is the responsibility of the caller to free the allocated
+                              memory for serial number.
+  @retval EFI_SUCCESS         Serial number is returned.
+  @retval Others              Failed to get the serial number
+**/
+EFI_STATUS
+RedfishPlatformHostInterfaceSerialNumber (
+  OUT CHAR8  **SerialNumber
+  )
+{
+  return EFI_UNSUPPORTED;
 }

@@ -73,8 +73,8 @@ Ip6ConfigOnPolicyChanged (
     Ip6CreatePrefixListEntry (
       IpSb,
       TRUE,
-      (UINT32)IP6_INFINIT_LIFETIME,
-      (UINT32)IP6_INFINIT_LIFETIME,
+      (UINT32)IP6_INFINITE_LIFETIME,
+      (UINT32)IP6_INFINITE_LIFETIME,
       IP6_LINK_LOCAL_PREFIX_LENGTH,
       &IpSb->LinkLocalAddr
       );
@@ -93,7 +93,7 @@ Ip6ConfigOnPolicyChanged (
       if (!IsListEmpty (&IpSb->Children)) {
         NET_LIST_FOR_EACH (Entry2, &IpSb->Children) {
           Instance = NET_LIST_USER_STRUCT_S (Entry2, IP6_PROTOCOL, Link, IP6_PROTOCOL_SIGNATURE);
-          if ((Instance->State == IP6_STATE_CONFIGED) && EFI_IP6_EQUAL (&Instance->ConfigData.StationAddress, &AddrInfo->Address)) {
+          if ((Instance->State == IP6_STATE_CONFIGURED) && EFI_IP6_EQUAL (&Instance->ConfigData.StationAddress, &AddrInfo->Address)) {
             Recovery = TRUE;
             break;
           }
@@ -103,7 +103,7 @@ Ip6ConfigOnPolicyChanged (
 
     //
     // All IPv6 children that use global unicast address as its source address
-    // should be destroyed now. The survivers are those use the link-local address
+    // should be destroyed now. The survivors are those use the link-local address
     // or the unspecified address as the source address.
     // TODO: Conduct a check here.
     Ip6RemoveAddr (
@@ -189,7 +189,7 @@ Ip6ConfigStartStatefulAutoConfig (
 
   //
   // A host must not invoke stateful address configuration if it is already
-  // participating in the statuful protocol as a result of an earlier advertisement.
+  // participating in the stateful protocol as a result of an earlier advertisement.
   //
   if (Instance->Dhcp6Handle != NULL) {
     return EFI_SUCCESS;
@@ -227,6 +227,7 @@ Ip6ConfigStartStatefulAutoConfig (
 
   if (Instance->Dhcp6SbNotifyEvent != NULL) {
     gBS->CloseEvent (Instance->Dhcp6SbNotifyEvent);
+    Instance->Dhcp6SbNotifyEvent = NULL;
   }
 
   Status = gBS->OpenProtocol (
@@ -356,6 +357,10 @@ Ip6ConfigReadConfigData (
   UINTN                   Index;
   IP6_CONFIG_DATA_RECORD  DataRecord;
   CHAR8                   *Data;
+  UINTN                   RecordArraySize;
+  UINTN                   DataOffset;
+
+  Variable = NULL;
 
   //
   // Try to read the configuration variable.
@@ -393,7 +398,52 @@ Ip6ConfigReadConfigData (
     }
 
     //
-    // Get the IAID we use.
+    // Validate the header and DataRecord array fit in the returned buffer
+    // before using DataRecordCount as a loop bound.
+    //
+    if (VarSize < OFFSET_OF (IP6_CONFIG_VARIABLE, DataRecord)) {
+      goto Error;
+    }
+
+    RecordArraySize = VarSize - OFFSET_OF (IP6_CONFIG_VARIABLE, DataRecord);
+    if (Variable->DataRecordCount > RecordArraySize / sizeof (IP6_CONFIG_DATA_RECORD)) {
+      goto Error;
+    }
+
+    DataOffset = OFFSET_OF (IP6_CONFIG_VARIABLE, DataRecord) +
+                 Variable->DataRecordCount * sizeof (IP6_CONFIG_DATA_RECORD);
+
+    for (Index = 0; Index < Variable->DataRecordCount; Index++) {
+      CopyMem (&DataRecord, &Variable->DataRecord[Index], sizeof (DataRecord));
+
+      if ((UINT32)DataRecord.DataType >= Ip6ConfigDataTypeMaximum) {
+        goto Error;
+      }
+
+      if ((DataRecord.Offset < DataOffset) ||
+          (DataRecord.Offset > VarSize) ||
+          (DataRecord.DataSize > VarSize - DataRecord.Offset))
+      {
+        goto Error;
+      }
+
+      DataItem = &Instance->DataItem[DataRecord.DataType];
+      if (DATA_ATTRIB_SET (DataItem->Attribute, DATA_ATTRIB_VOLATILE)) {
+        goto Error;
+      }
+
+      if (DATA_ATTRIB_SET (DataItem->Attribute, DATA_ATTRIB_SIZE_FIXED) &&
+          (DataItem->DataSize != DataRecord.DataSize)
+          )
+      {
+        goto Error;
+      }
+    }
+
+    //
+    // Apply records only after the entire variable has been validated so a
+    // later corrupt record cannot leave Instance->DataItem[] half-updated
+    // before Error: deletes the variable and returns EFI_NOT_FOUND.
     //
     Instance->IaId = Variable->IaId;
 
@@ -414,12 +464,7 @@ Ip6ConfigReadConfigData (
       if (!DATA_ATTRIB_SET (DataItem->Attribute, DATA_ATTRIB_SIZE_FIXED)) {
         //
         // This data item has variable length data.
-        // Check that the length is contained within the variable before allocating.
         //
-        if (DataRecord.DataSize > VarSize - DataRecord.Offset) {
-          goto Error;
-        }
-
         DataItem->Data.Ptr = AllocatePool (DataRecord.DataSize);
         if (DataItem->Data.Ptr == NULL) {
           //
@@ -807,6 +852,7 @@ Ip6ManualAddrDadCallback (
   IP6_CONFIG_DATA_ITEM           *Item;
   EFI_IP6_CONFIG_MANUAL_ADDRESS  *ManualAddr;
   EFI_IP6_CONFIG_MANUAL_ADDRESS  *PassedAddr;
+  EFI_IP6_CONFIG_MANUAL_ADDRESS  *OriginalAddr;
   UINTN                          DadPassCount;
   UINTN                          DadFailCount;
   IP6_SERVICE                    *IpSb;
@@ -849,7 +895,7 @@ Ip6ManualAddrDadCallback (
       //
       // There is at least one duplicate address.
       //
-      FreePool (Item->Data.Ptr);
+      OriginalAddr = Item->Data.ManualAddress;
 
       Item->DataSize = DadPassCount * sizeof (EFI_IP6_CONFIG_MANUAL_ADDRESS);
       if (Item->DataSize == 0) {
@@ -864,20 +910,26 @@ Ip6ManualAddrDadCallback (
         // data with those passed.
         //
         PassedAddr = (EFI_IP6_CONFIG_MANUAL_ADDRESS *)AllocatePool (Item->DataSize);
-        ASSERT (PassedAddr != NULL);
+        if (PassedAddr == NULL) {
+          ASSERT (PassedAddr != NULL);
+          Item->Data.Ptr = NULL;
+          Item->Status   = EFI_OUT_OF_RESOURCES;
+        } else {
+          Item->Data.Ptr = PassedAddr;
+          Item->Status   = EFI_SUCCESS;
 
-        Item->Data.Ptr = PassedAddr;
-        Item->Status   = EFI_SUCCESS;
+          while (!NetMapIsEmpty (&Instance->DadPassedMap)) {
+            ManualAddr = (EFI_IP6_CONFIG_MANUAL_ADDRESS *)NetMapRemoveHead (&Instance->DadPassedMap, NULL);
+            CopyMem (PassedAddr, ManualAddr, sizeof (EFI_IP6_CONFIG_MANUAL_ADDRESS));
 
-        while (!NetMapIsEmpty (&Instance->DadPassedMap)) {
-          ManualAddr = (EFI_IP6_CONFIG_MANUAL_ADDRESS *)NetMapRemoveHead (&Instance->DadPassedMap, NULL);
-          CopyMem (PassedAddr, ManualAddr, sizeof (EFI_IP6_CONFIG_MANUAL_ADDRESS));
+            PassedAddr++;
+          }
 
-          PassedAddr++;
+          ASSERT ((UINTN)PassedAddr - (UINTN)Item->Data.Ptr == Item->DataSize);
         }
-
-        ASSERT ((UINTN)PassedAddr - (UINTN)Item->Data.Ptr == Item->DataSize);
       }
+
+      FreePool (OriginalAddr);
     } else {
       //
       // All addresses are valid.
@@ -989,7 +1041,7 @@ Ip6ConfigSetManualAddress (
     for (Index1 = 0; Index1 < NewAddressCount; Index1++, NewAddress++) {
       if (NetIp6IsLinkLocalAddr (&NewAddress->Address)    ||
           !NetIp6IsValidUnicast (&NewAddress->Address)    ||
-          (NewAddress->PrefixLength > 128)
+          (NewAddress->PrefixLength > IP6_PREFIX_MAX)
           )
       {
         //
@@ -1120,8 +1172,8 @@ Ip6ConfigSetManualAddress (
           Ip6CreatePrefixListEntry (
             IpSb,
             TRUE,
-            (UINT32)IP6_INFINIT_LIFETIME,
-            (UINT32)IP6_INFINIT_LIFETIME,
+            (UINT32)IP6_INFINITE_LIFETIME,
+            (UINT32)IP6_INFINITE_LIFETIME,
             NewAddress->PrefixLength,
             &NewAddress->Address
             );
@@ -1147,8 +1199,8 @@ Ip6ConfigSetManualAddress (
           &NewAddress->Address,
           NewAddress->IsAnycast,
           NewAddress->PrefixLength,
-          (UINT32)IP6_INFINIT_LIFETIME,
-          (UINT32)IP6_INFINIT_LIFETIME,
+          (UINT32)IP6_INFINITE_LIFETIME,
+          (UINT32)IP6_INFINITE_LIFETIME,
           Ip6ManualAddrDadCallback,
           Instance
           );
@@ -1235,8 +1287,8 @@ Ip6ConfigSetManualAddress (
       Ip6CreatePrefixListEntry (
         IpSb,
         TRUE,
-        (UINT32)IP6_INFINIT_LIFETIME,
-        (UINT32)IP6_INFINIT_LIFETIME,
+        (UINT32)IP6_INFINITE_LIFETIME,
+        (UINT32)IP6_INFINITE_LIFETIME,
         IP6_LINK_LOCAL_PREFIX_LENGTH,
         &IpSb->LinkLocalAddr
         );
@@ -1504,7 +1556,7 @@ Ip6ConfigSetDnsServer (
       if (OneAdded) {
         //
         // If any address in the new setting is not in the old settings, skip the
-        // comparision below.
+        // comparison below.
         //
         continue;
       }
@@ -1965,7 +2017,7 @@ Ip6ConfigOnDhcp6SbInstalled (
                                 network stack was set successfully.
   @retval EFI_INVALID_PARAMETER One or more of the following are TRUE:
                                 - This is NULL.
-                                - One or more fields in Data and DataSizedo not match the
+                                - One or more fields in Data and DataSize do not match the
                                   requirement of the data type indicated by DataType.
   @retval EFI_WRITE_PROTECTED   The specified configuration data is read-only or the specified
                                 configuration data cannot be set under the current policy.

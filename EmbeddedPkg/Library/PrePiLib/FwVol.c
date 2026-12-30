@@ -10,6 +10,7 @@
 **/
 
 #include <PrePi.h>
+#include <Pi/PiFirmwareFile.h>
 #include <Library/ExtractGuidedSectionLib.h>
 
 #define GET_OCCUPIED_SIZE(ActualSize, Alignment) \
@@ -190,10 +191,9 @@ FindFileEx (
     }
   } else {
     //
-    // Length is 24 bits wide so mask upper 8 bits
     // FileLength is adjusted to FileOccupiedSize as it is 8 byte aligned.
     //
-    FileLength       = *(UINT32 *)(*FileHeader)->Size & 0x00FFFFFF;
+    FileLength       = FFS_FILE_SIZE (*FileHeader);
     FileOccupiedSize = GET_OCCUPIED_SIZE (FileLength, 8);
     FfsFileHeader    = (EFI_FFS_FILE_HEADER *)((UINT8 *)*FileHeader + FileOccupiedSize);
   }
@@ -224,7 +224,7 @@ FindFileEx (
           return EFI_NOT_FOUND;
         }
 
-        FileLength       = *(UINT32 *)(FfsFileHeader->Size) & 0x00FFFFFF;
+        FileLength       = FFS_FILE_SIZE (FfsFileHeader);
         FileOccupiedSize = GET_OCCUPIED_SIZE (FileLength, 8);
 
         if (FileName != NULL) {
@@ -244,7 +244,7 @@ FindFileEx (
         break;
 
       case EFI_FILE_DELETED:
-        FileLength       = *(UINT32 *)(FfsFileHeader->Size) & 0x00FFFFFF;
+        FileLength       = FFS_FILE_SIZE (FfsFileHeader);
         FileOccupiedSize = GET_OCCUPIED_SIZE (FileLength, 8);
         FileOffset      += FileOccupiedSize;
         FfsFileHeader    = (EFI_FFS_FILE_HEADER *)((UINT8 *)FfsFileHeader + FileOccupiedSize);
@@ -261,14 +261,105 @@ FindFileEx (
 }
 
 /**
+  Return the size of a section whether SECTION or SECTION2
+
+  @param  Section           - Pointer to start of section header
+
+  @retval Size in bytes.
+ **/
+STATIC
+UINT32
+GetSectionNSize (
+  IN EFI_COMMON_SECTION_HEADER  *Section
+  )
+{
+  UINT32  SectionSize;
+
+  if (IS_SECTION2 (Section)) {
+    ASSERT (SECTION2_SIZE (Section) > 0x00FFFFFF);
+    SectionSize = SECTION2_SIZE (Section);
+  } else {
+    SectionSize = SECTION_SIZE (Section);
+  }
+
+  return SectionSize;
+}
+
+/**
+  Return the size of a section header whether SECTION or SECTION2
+
+  @param  Section           - Pointer to start of section header
+
+  @retval Size in bytes.
+ **/
+STATIC
+UINT32
+GetCommonSectionNHeaderSize (
+  IN EFI_COMMON_SECTION_HEADER  *Section
+  )
+{
+  if (IS_SECTION2 (Section)) {
+    return sizeof (EFI_COMMON_SECTION_HEADER2);
+  } else {
+    return sizeof (EFI_COMMON_SECTION_HEADER);
+  }
+}
+
+/**
+  Return the size of a compression section header whether SECTION or SECTION2
+
+  @param  Section           - Pointer to start of section header
+
+  @retval Size in bytes.
+ **/
+STATIC
+UINT32
+GetCompressionSectionNHeaderSize (
+  IN EFI_COMMON_SECTION_HEADER  *Section
+  )
+{
+  ASSERT (Section->Type == EFI_SECTION_COMPRESSION);
+
+  if (IS_SECTION2 (Section)) {
+    return sizeof (EFI_COMPRESSION_SECTION2);
+  } else {
+    return sizeof (EFI_COMPRESSION_SECTION);
+  }
+}
+
+/**
+  Return the compression type of a section whether SECTION or SECTION2
+
+  @param  Section           - Pointer to start of section header
+
+  @retval EFI_SECTION_TYPE
+ **/
+STATIC
+EFI_SECTION_TYPE
+GetSectionNCompressionType (
+  IN EFI_COMMON_SECTION_HEADER  *Section
+  )
+{
+  ASSERT (Section->Type == EFI_SECTION_COMPRESSION);
+
+  if (IS_SECTION2 (Section)) {
+    return ((EFI_COMPRESSION_SECTION2 *)Section)->CompressionType;
+  } else {
+    return ((EFI_COMPRESSION_SECTION *)Section)->CompressionType;
+  }
+}
+
+/**
   Go through the file to search SectionType section,
   when meeting an encapsuled section.
 
-  @param  SectionType       - Filter to find only section of this type.
-  @param  SectionCheckHook  - A hook which can check if the section is the target one.
-  @param  Section           - From where to search.
-  @param  SectionSize       - The file size to search.
-  @param  OutputBuffer      - Pointer to the section to search.
+  @param  SectionType           - Filter to find only section of this type.
+  @param  SectionCheckHook      - A hook which can check if the section is the target one.
+  @param  Section               - From where to search.
+  @param  SectionSize           - The file size to search.
+  @param  OutputBuffer          - Pointer to the section to search.
+  @param  AuthenticationStatus  - Pointer to the authentication status. This parameter is optional. If non-NULL and
+                                  GUIDed extraction occurs, the authentication status will be updated.
 
   @retval EFI_SUCCESS
 **/
@@ -278,73 +369,49 @@ FfsProcessSection (
   IN FFS_CHECK_SECTION_HOOK     SectionCheckHook,
   IN EFI_COMMON_SECTION_HEADER  *Section,
   IN UINTN                      SectionSize,
-  OUT VOID                      **OutputBuffer
+  OUT VOID                      **OutputBuffer,
+  OUT UINT32                    *AuthenticationStatus OPTIONAL
   )
 {
-  EFI_STATUS                Status;
-  UINT32                    SectionLength;
-  UINTN                     ParsedLength;
-  EFI_COMPRESSION_SECTION   *CompressionSection;
-  EFI_COMPRESSION_SECTION2  *CompressionSection2;
-  UINT32                    DstBufferSize;
-  VOID                      *ScratchBuffer;
-  UINT32                    ScratchBufferSize;
-  VOID                      *DstBuffer;
-  UINT16                    SectionAttribute;
-  UINT32                    AuthenticationStatus;
-  CHAR8                     *CompressedData;
-  UINT32                    CompressedDataLength;
-  BOOLEAN                   Found;
+  EFI_STATUS  Status;
+  UINT32      SectionLength;
+  UINTN       ParsedLength;
+  UINT32      DstBufferSize;
+  VOID        *DstBuffer;
+  UINT32      TempAuthStatus;
 
-  Found         = FALSE;
-  *OutputBuffer = NULL;
-  ParsedLength  = 0;
-  Status        = EFI_NOT_FOUND;
+  ParsedLength = 0;
+
   while (ParsedLength < SectionSize) {
-    if (IS_SECTION2 (Section)) {
-      ASSERT (SECTION2_SIZE (Section) > 0x00FFFFFF);
-    }
+    UINT32  SectionHeaderSize;
+
+    SectionHeaderSize = GetCommonSectionNHeaderSize (Section);
 
     if (Section->Type == SectionType) {
       if (SectionCheckHook != NULL) {
-        Found = SectionCheckHook (Section) == EFI_SUCCESS;
-      } else {
-        Found = TRUE;
-      }
-
-      if (Found) {
-        if (IS_SECTION2 (Section)) {
-          *OutputBuffer = (VOID *)((UINT8 *)Section + sizeof (EFI_COMMON_SECTION_HEADER2));
-        } else {
-          *OutputBuffer = (VOID *)((UINT8 *)Section + sizeof (EFI_COMMON_SECTION_HEADER));
+        if (SectionCheckHook (Section) != EFI_SUCCESS) {
+          goto CheckNextSection;
         }
-
-        return EFI_SUCCESS;
-      } else {
-        goto CheckNextSection;
       }
+
+      *OutputBuffer = (VOID *)((UINT8 *)Section + SectionHeaderSize);
+
+      return EFI_SUCCESS;
     } else if ((Section->Type == EFI_SECTION_COMPRESSION) || (Section->Type == EFI_SECTION_GUID_DEFINED)) {
+      VOID    *ScratchBuffer;
+      UINT32  ScratchBufferSize;
+
       if (Section->Type == EFI_SECTION_COMPRESSION) {
-        if (IS_SECTION2 (Section)) {
-          CompressionSection2 = (EFI_COMPRESSION_SECTION2 *)Section;
-          SectionLength       = SECTION2_SIZE (Section);
+        CHAR8   *CompressedData;
+        UINT32  CompressedDataLength;
 
-          if (CompressionSection2->CompressionType != EFI_STANDARD_COMPRESSION) {
-            return EFI_UNSUPPORTED;
-          }
+        SectionLength = GetSectionNSize (Section);
 
-          CompressedData       = (CHAR8 *)((EFI_COMPRESSION_SECTION2 *)Section + 1);
-          CompressedDataLength = SectionLength - sizeof (EFI_COMPRESSION_SECTION2);
-        } else {
-          CompressionSection = (EFI_COMPRESSION_SECTION *)Section;
-          SectionLength      = SECTION_SIZE (Section);
+        CompressedData       = (CHAR8 *)((UINTN)(Section) + GetCompressionSectionNHeaderSize (Section));
+        CompressedDataLength = SectionLength - GetCompressionSectionNHeaderSize (Section);
 
-          if (CompressionSection->CompressionType != EFI_STANDARD_COMPRESSION) {
-            return EFI_UNSUPPORTED;
-          }
-
-          CompressedData       = (CHAR8 *)((EFI_COMPRESSION_SECTION *)Section + 1);
-          CompressedDataLength = SectionLength - sizeof (EFI_COMPRESSION_SECTION);
+        if (GetSectionNCompressionType (Section) != EFI_STANDARD_COMPRESSION) {
+          return EFI_UNSUPPORTED;
         }
 
         Status = UefiDecompressGetInfo (
@@ -353,7 +420,10 @@ FfsProcessSection (
                    &DstBufferSize,
                    &ScratchBufferSize
                    );
-      } else if (Section->Type == EFI_SECTION_GUID_DEFINED) {
+      } else {
+        // Section->Type == EFI_SECTION_GUID_DEFINED)
+        UINT16  SectionAttribute;
+
         Status = ExtractGuidedSectionGetInfo (
                    Section,
                    &DstBufferSize,
@@ -379,32 +449,23 @@ FfsProcessSection (
       }
 
       //
-      // Allocate destination buffer, extra one page for adjustment
+      // Allocate destination buffer. The buffer is page aligned, and the
+      // decompressed section stream keeps the alignment of the embedded FV
+      // (GenFds pads the FV_IMAGE section data to the FvAlignment recorded in
+      // the inner FV header), so no further adjustment is needed here.
       //
-      DstBuffer = (VOID *)(UINTN)AllocatePages (EFI_SIZE_TO_PAGES (DstBufferSize) + 1);
+      DstBuffer = (VOID *)(UINTN)AllocatePages (EFI_SIZE_TO_PAGES (DstBufferSize));
       if (DstBuffer == NULL) {
         return EFI_OUT_OF_RESOURCES;
-      }
-
-      //
-      // DstBuffer still is one section. Adjust DstBuffer offset, skip EFI section header
-      // to make section data at page alignment.
-      //
-      if (IS_SECTION2 (Section)) {
-        DstBuffer = (UINT8 *)DstBuffer + EFI_PAGE_SIZE - sizeof (EFI_COMMON_SECTION_HEADER2);
-      } else {
-        DstBuffer = (UINT8 *)DstBuffer + EFI_PAGE_SIZE - sizeof (EFI_COMMON_SECTION_HEADER);
       }
 
       //
       // Call decompress function
       //
       if (Section->Type == EFI_SECTION_COMPRESSION) {
-        if (IS_SECTION2 (Section)) {
-          CompressedData = (CHAR8 *)((EFI_COMPRESSION_SECTION2 *)Section + 1);
-        } else {
-          CompressedData = (CHAR8 *)((EFI_COMPRESSION_SECTION *)Section + 1);
-        }
+        CHAR8  *CompressedData;
+
+        CompressedData = (CHAR8 *)((UINTN)(Section) + GetCompressionSectionNHeaderSize (Section));
 
         Status = UefiDecompress (
                    CompressedData,
@@ -416,8 +477,12 @@ FfsProcessSection (
                    Section,
                    &DstBuffer,
                    ScratchBuffer,
-                   &AuthenticationStatus
+                   &TempAuthStatus
                    );
+
+        if ((Status == EFI_SUCCESS) && (AuthenticationStatus != NULL)) {
+          *AuthenticationStatus = TempAuthStatus;
+        }
       }
 
       if (EFI_ERROR (Status)) {
@@ -426,23 +491,20 @@ FfsProcessSection (
         //
         DEBUG ((DEBUG_ERROR, "Decompress Failed - %r\n", Status));
         return EFI_NOT_FOUND;
-      } else {
-        return FfsProcessSection (
-                 SectionType,
-                 SectionCheckHook,
-                 DstBuffer,
-                 DstBufferSize,
-                 OutputBuffer
-                 );
       }
+
+      return FfsProcessSection (
+               SectionType,
+               SectionCheckHook,
+               DstBuffer,
+               DstBufferSize,
+               OutputBuffer,
+               AuthenticationStatus
+               );
     }
 
 CheckNextSection:
-    if (IS_SECTION2 (Section)) {
-      SectionLength = SECTION2_SIZE (Section);
-    } else {
-      SectionLength = SECTION_SIZE (Section);
-    }
+    SectionLength = GetSectionNSize (Section);
 
     //
     // SectionLength is adjusted it is 4 byte aligned.
@@ -466,6 +528,8 @@ CheckNextSection:
   @param  FileHandle            A pointer to the file header that contains the set of sections to
                                 be searched.
   @param  SectionData           A pointer to the discovered section, if successful.
+  @param  AuthenticationStatus  Pointer to the authentication status. This parameter is optional. If non-NULL and
+                                GUIDed extraction occurs, the authentication status will be updated.
 
   @retval EFI_SUCCESS           The section was found.
   @retval EFI_NOT_FOUND         The section was not found.
@@ -477,7 +541,8 @@ FfsFindSectionDataWithHook (
   IN EFI_SECTION_TYPE        SectionType,
   IN FFS_CHECK_SECTION_HOOK  SectionCheckHook,
   IN EFI_PEI_FILE_HANDLE     FileHandle,
-  OUT VOID                   **SectionData
+  OUT VOID                   **SectionData,
+  OUT UINT32                 *AuthenticationStatus OPTIONAL
   )
 {
   EFI_FFS_FILE_HEADER        *FfsFileHeader;
@@ -487,12 +552,10 @@ FfsFindSectionDataWithHook (
   FfsFileHeader = (EFI_FFS_FILE_HEADER *)(FileHandle);
 
   //
-  // Size is 24 bits wide so mask upper 8 bits.
-  // Does not include FfsFileHeader header size
   // FileSize is adjusted to FileOccupiedSize as it is 8 byte aligned.
   //
   Section   = (EFI_COMMON_SECTION_HEADER *)(FfsFileHeader + 1);
-  FileSize  = *(UINT32 *)(FfsFileHeader->Size) & 0x00FFFFFF;
+  FileSize  = FFS_FILE_SIZE (FfsFileHeader);
   FileSize -= sizeof (EFI_FFS_FILE_HEADER);
 
   return FfsProcessSection (
@@ -500,7 +563,8 @@ FfsFindSectionDataWithHook (
            SectionCheckHook,
            Section,
            FileSize,
-           SectionData
+           SectionData,
+           AuthenticationStatus
            );
 }
 
@@ -524,7 +588,7 @@ FfsFindSectionData (
   OUT VOID                **SectionData
   )
 {
-  return FfsFindSectionDataWithHook (SectionType, NULL, FileHandle, SectionData);
+  return FfsFindSectionDataWithHook (SectionType, NULL, FileHandle, SectionData, NULL);
 }
 
 /**
@@ -694,7 +758,7 @@ FfsGetFileInfo (
   CopyMem (&FileInfo->FileName, &FileHeader->Name, sizeof (EFI_GUID));
   FileInfo->FileType       = FileHeader->Type;
   FileInfo->FileAttributes = FileHeader->Attributes;
-  FileInfo->BufferSize     = ((*(UINT32 *)FileHeader->Size) & 0x00FFFFFF) -  sizeof (EFI_FFS_FILE_HEADER);
+  FileInfo->BufferSize     = (FFS_FILE_SIZE (FileHeader) -  sizeof (EFI_FFS_FILE_HEADER));
   FileInfo->Buffer         = (FileHeader + 1);
   return EFI_SUCCESS;
 }
@@ -742,6 +806,7 @@ FfsGetVolumeInfo (
     return EFI_INVALID_PARAMETER;
   }
 
+  ZeroMem (VolumeInfo, sizeof (*VolumeInfo));
   VolumeInfo->FvAttributes = FwVolHeader.Attributes;
   VolumeInfo->FvStart      = (VOID *)VolumeHandle;
   VolumeInfo->FvSize       = FwVolHeader.FvLength;
@@ -801,8 +866,8 @@ FfsAnyFvFindFirstFile (
 /**
   Get Fv image from the FV type file, then add FV & FV2 Hob.
 
-  @param FileHandle  File handle of a Fv type file.
-
+  @param FvFileHandle        File handle of a Fv type file.
+  @param ParentVolumeHandle  Parent volume handle, for filling out FvName field in FV2 Hob
 
   @retval EFI_NOT_FOUND  FV image can't be found.
   @retval EFI_SUCCESS    Successfully to process it.
@@ -811,38 +876,48 @@ FfsAnyFvFindFirstFile (
 EFI_STATUS
 EFIAPI
 FfsProcessFvFile (
-  IN  EFI_PEI_FILE_HANDLE  FvFileHandle
+  IN  EFI_PEI_FILE_HANDLE  FvFileHandle,
+  IN EFI_PEI_FV_HANDLE     ParentVolumeHandle
   )
 {
   EFI_STATUS            Status;
   EFI_PEI_FV_HANDLE     FvImageHandle;
   EFI_FV_INFO           FvImageInfo;
+  EFI_FV_INFO           ParentVolumeInfo;
   UINT32                FvAlignment;
   VOID                  *FvBuffer;
-  EFI_PEI_HOB_POINTERS  HobFv2;
+  EFI_PEI_HOB_POINTERS  Hob;
+  UINT32                AuthenticationStatus;
 
-  FvBuffer = NULL;
+  FvBuffer             = NULL;
+  AuthenticationStatus = 0;
 
   //
   // Check if this EFI_FV_FILETYPE_FIRMWARE_VOLUME_IMAGE file has already
   // been extracted.
   //
-  HobFv2.Raw = GetHobList ();
-  while ((HobFv2.Raw = GetNextHob (EFI_HOB_TYPE_FV2, HobFv2.Raw)) != NULL) {
-    if (CompareGuid (&(((EFI_FFS_FILE_HEADER *)FvFileHandle)->Name), &HobFv2.FirmwareVolume2->FileName)) {
-      //
-      // this FILE has been dispatched, it will not be dispatched again.
-      //
-      return EFI_SUCCESS;
+  for (Hob.Raw = GetHobList (); !END_OF_HOB_LIST (Hob); Hob.Raw = GET_NEXT_HOB (Hob)) {
+    if (GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_FV2) {
+      if (CompareGuid (&(((EFI_FFS_FILE_HEADER *)FvFileHandle)->Name), &Hob.FirmwareVolume2->FileName)) {
+        //
+        // this FILE has been dispatched, it will not be dispatched again.
+        //
+        return EFI_SUCCESS;
+      }
+    } else if ((GET_HOB_TYPE (Hob) == EFI_HOB_TYPE_FV3) && Hob.FirmwareVolume3->ExtractedFv) {
+      if (CompareGuid (&(((EFI_FFS_FILE_HEADER *)FvFileHandle)->Name), &Hob.FirmwareVolume3->FileName)) {
+        //
+        // this FILE has been dispatched, it will not be dispatched again.
+        //
+        return EFI_SUCCESS;
+      }
     }
-
-    HobFv2.Raw = GET_NEXT_HOB (HobFv2);
   }
 
   //
   // Find FvImage in FvFile
   //
-  Status = FfsFindSectionDataWithHook (EFI_SECTION_FIRMWARE_VOLUME_IMAGE, NULL, FvFileHandle, (VOID **)&FvImageHandle);
+  Status = FfsFindSectionDataWithHook (EFI_SECTION_FIRMWARE_VOLUME_IMAGE, NULL, FvFileHandle, (VOID **)&FvImageHandle, &AuthenticationStatus);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -850,7 +925,6 @@ FfsProcessFvFile (
   //
   // Collect FvImage Info.
   //
-  ZeroMem (&FvImageInfo, sizeof (FvImageInfo));
   Status = FfsGetVolumeInfo (FvImageHandle, &FvImageInfo);
   ASSERT_EFI_ERROR (Status);
 
@@ -883,6 +957,9 @@ FfsProcessFvFile (
   //
   BuildFvHob ((EFI_PHYSICAL_ADDRESS)(UINTN)FvImageInfo.FvStart, FvImageInfo.FvSize);
 
+  Status = FfsGetVolumeInfo (ParentVolumeHandle, &ParentVolumeInfo);
+  ASSERT_EFI_ERROR (Status);
+
   //
   // Makes the encapsulated volume show up in DXE phase to skip processing of
   // encapsulated file again.
@@ -890,7 +967,16 @@ FfsProcessFvFile (
   BuildFv2Hob (
     (EFI_PHYSICAL_ADDRESS)(UINTN)FvImageInfo.FvStart,
     FvImageInfo.FvSize,
-    &FvImageInfo.FvName,
+    &ParentVolumeInfo.FvName,
+    &(((EFI_FFS_FILE_HEADER *)FvFileHandle)->Name)
+    );
+
+  BuildFv3Hob (
+    (EFI_PHYSICAL_ADDRESS)(UINTN)FvImageInfo.FvStart,
+    FvImageInfo.FvSize,
+    AuthenticationStatus,
+    TRUE,
+    &ParentVolumeInfo.FvName,
     &(((EFI_FFS_FILE_HEADER *)FvFileHandle)->Name)
     );
 

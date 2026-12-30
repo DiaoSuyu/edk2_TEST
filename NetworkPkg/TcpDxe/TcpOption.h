@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef _TCP_OPTION_H_
-#define _TCP_OPTION_H_
+#pragma once
 
 //
 // Supported TCP option types and their length.
@@ -80,6 +79,7 @@ TcpComputeScale (
   @param[in]  Nbuf    Pointer to the buffer to store the options.
 
   @return             The total length of the TCP option field.
+  @retval MAX_UINT16  Insufficient buffer space. Any options added are removed.
 
 **/
 UINT16
@@ -95,6 +95,7 @@ TcpSynBuildOption (
   @param[in]  Nbuf    Pointer to the buffer to store the options.
 
   @return             The total length of the TCP option field.
+  @retval MAX_UINT16  Insufficient buffer space. The buffer is unchanged.
 
 **/
 UINT16
@@ -108,9 +109,9 @@ TcpBuildOption (
 
   @param[in]       Tcp     Pointer to the TCP_CB of this TCP instance.
   @param[in, out]  Option  Pointer to the TCP_OPTION used to store the
-                           successfully pasrsed options.
+                           successfully parsed options.
 
-  @retval          0       The options successfully pasrsed.
+  @retval          0       The options successfully parsed.
   @retval          -1      Illegal option was found.
 
 **/
@@ -119,5 +120,3 @@ TcpParseOption (
   IN     TCP_HEAD    *Tcp,
   IN OUT TCP_OPTION  *Option
   );
-
-#endif

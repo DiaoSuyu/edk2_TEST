@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef _UDP6_IMPL_H_
-#define _UDP6_IMPL_H_
+#pragma once
 
 #include <Uefi.h>
 
@@ -592,7 +591,7 @@ Udp6NetVectorExtFree (
   pseudo header to reduce overhead.
 
   @param[in]  Packet           Pointer to the NET_BUF contains the udp datagram.
-  @param[in]  HeadSum          Checksum of the pseudo header execpt the length
+  @param[in]  HeadSum          Checksum of the pseudo header except the length
                                field.
 
   @return The 16-bit checksum of this udp datagram.
@@ -634,7 +633,7 @@ Udp6InstanceCancelToken (
   );
 
 /**
-  This function removes all the Wrap datas in the RcvdDgramQue.
+  This function removes all the wrap entries in the RcvdDgramQue.
 
   @param[in]  Instance    Pointer to the Udp6 Instance.
 
@@ -643,5 +642,3 @@ VOID
 Udp6FlushRcvdDgram (
   IN UDP6_INSTANCE_DATA  *Instance
   );
-
-#endif

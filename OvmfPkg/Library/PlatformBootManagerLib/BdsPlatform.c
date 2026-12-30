@@ -16,6 +16,7 @@
 #include <Library/XenPlatformLib.h>
 
 #include <Library/QemuFwCfgSimpleParserLib.h>
+#include <Library/PlatformBootManagerCommonLib.h>
 
 //
 // Global data
@@ -84,264 +85,6 @@ InstallDevicePathCallback (
   VOID
   );
 
-/**
-This function checks whether a File exists within the firmware volume.
-
-  @param[in] FilePath  Path of the file.
-
-  @return              TRUE if the file exists within the volume, false
-                       otherwise.
-**/
-BOOLEAN
-FileIsInFv (
-  EFI_DEVICE_PATH_PROTOCOL  *FilePath
-  )
-{
-  UINT32                             AuthenticationStatus;
-  EFI_FV_FILE_ATTRIBUTES             FileAttributes;
-  EFI_DEVICE_PATH_PROTOCOL           *SearchNode;
-  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH  *FvFileNode;
-  EFI_FIRMWARE_VOLUME2_PROTOCOL      *FvProtocol;
-  UINTN                              BufferSize;
-  EFI_FV_FILETYPE                    FoundType;
-  EFI_HANDLE                         FvHandle;
-  EFI_STATUS                         Status;
-
-  //
-  // Locate the Firmware Volume2 protocol instance that is denoted by the
-  // boot option. If this lookup fails (i.e., the boot option references a
-  // firmware volume that doesn't exist), then we'll proceed to delete the
-  // boot option.
-  //
-  SearchNode = FilePath;
-  Status     = gBS->LocateDevicePath (
-                      &gEfiFirmwareVolume2ProtocolGuid,
-                      &SearchNode,
-                      &FvHandle
-                      );
-
-  //
-  // File not Found
-  //
-  if (EFI_ERROR (Status)) {
-    return FALSE;
-  }
-
-  //
-  // The firmware volume was found; now let's see if it contains the FvFile
-  // identified by GUID.
-  //
-  Status = gBS->HandleProtocol (
-                  FvHandle,
-                  &gEfiFirmwareVolume2ProtocolGuid,
-                  (VOID **)&FvProtocol
-                  );
-  ASSERT_EFI_ERROR (Status);
-
-  FvFileNode = (MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)NextDevicePathNode (FilePath);
-  //
-  // Buffer==NULL means we request metadata only: BufferSize, FoundType,
-  // FileAttributes.
-  //
-  Status = FvProtocol->ReadFile (
-                         FvProtocol,
-                         &FvFileNode->FvFileName,  // NameGuid
-                         NULL,                     // Buffer
-                         &BufferSize,
-                         &FoundType,
-                         &FileAttributes,
-                         &AuthenticationStatus
-                         );
-
-  //
-  // File not Found
-  //
-  if (EFI_ERROR (Status)) {
-    return FALSE;
-  }
-
-  //
-  // The FvFile was found.
-  //
-  return TRUE;
-}
-
-VOID
-PlatformRegisterFvBootOption (
-  EFI_GUID  *FileGuid,
-  CHAR16    *Description,
-  UINT32    Attributes,
-  BOOLEAN   Enabled
-  )
-{
-  EFI_STATUS                         Status;
-  INTN                               OptionIndex;
-  EFI_BOOT_MANAGER_LOAD_OPTION       NewOption;
-  EFI_BOOT_MANAGER_LOAD_OPTION       *BootOptions;
-  UINTN                              BootOptionCount;
-  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH  FileNode;
-  EFI_LOADED_IMAGE_PROTOCOL          *LoadedImage;
-  EFI_DEVICE_PATH_PROTOCOL           *DevicePath;
-
-  Status = gBS->HandleProtocol (
-                  gImageHandle,
-                  &gEfiLoadedImageProtocolGuid,
-                  (VOID **)&LoadedImage
-                  );
-  ASSERT_EFI_ERROR (Status);
-
-  EfiInitializeFwVolDevicepathNode (&FileNode, FileGuid);
-  DevicePath = DevicePathFromHandle (LoadedImage->DeviceHandle);
-  ASSERT (DevicePath != NULL);
-  DevicePath = AppendDevicePathNode (
-                 DevicePath,
-                 (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
-                 );
-  ASSERT (DevicePath != NULL);
-
-  //
-  // File is not in firmware, so it is going to be deleted anyway by
-  // RemoveStaleFvFileOptions, let's not add it.
-  //
-  if (!FileIsInFv (DevicePath)) {
-    FreePool (DevicePath);
-    return;
-  }
-
-  Status = EfiBootManagerInitializeLoadOption (
-             &NewOption,
-             LoadOptionNumberUnassigned,
-             LoadOptionTypeBoot,
-             Attributes,
-             Description,
-             DevicePath,
-             NULL,
-             0
-             );
-  ASSERT_EFI_ERROR (Status);
-  FreePool (DevicePath);
-
-  BootOptions = EfiBootManagerGetLoadOptions (
-                  &BootOptionCount,
-                  LoadOptionTypeBoot
-                  );
-
-  OptionIndex = EfiBootManagerFindLoadOption (
-                  &NewOption,
-                  BootOptions,
-                  BootOptionCount
-                  );
-
-  if ((OptionIndex == -1) && Enabled) {
-    Status = EfiBootManagerAddLoadOptionVariable (&NewOption, MAX_UINTN);
-    ASSERT_EFI_ERROR (Status);
-  } else if ((OptionIndex != -1) && !Enabled) {
-    Status = EfiBootManagerDeleteLoadOptionVariable (
-               BootOptions[OptionIndex].OptionNumber,
-               LoadOptionTypeBoot
-               );
-    ASSERT_EFI_ERROR (Status);
-  }
-
-  EfiBootManagerFreeLoadOption (&NewOption);
-  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
-}
-
-/**
-  Remove all MemoryMapped(...)/FvFile(...) and Fv(...)/FvFile(...) boot options
-  whose device paths do not resolve exactly to an FvFile in the system.
-
-  This removes any boot options that point to binaries built into the firmware
-  and have become stale due to any of the following:
-  - DXEFV's base address or size changed (historical),
-  - DXEFV's FvNameGuid changed,
-  - the FILE_GUID of the pointed-to binary changed,
-  - the referenced binary is no longer built into the firmware.
-
-  EfiBootManagerFindLoadOption() used in PlatformRegisterFvBootOption() only
-  avoids exact duplicates.
-**/
-VOID
-RemoveStaleFvFileOptions (
-  VOID
-  )
-{
-  EFI_BOOT_MANAGER_LOAD_OPTION  *BootOptions;
-  UINTN                         BootOptionCount;
-  UINTN                         Index;
-
-  BootOptions = EfiBootManagerGetLoadOptions (
-                  &BootOptionCount,
-                  LoadOptionTypeBoot
-                  );
-
-  for (Index = 0; Index < BootOptionCount; ++Index) {
-    EFI_DEVICE_PATH_PROTOCOL  *Node1, *Node2;
-    EFI_STATUS                Status;
-
-    //
-    // If the device path starts with neither MemoryMapped(...) nor Fv(...),
-    // then keep the boot option.
-    //
-
-    Node1 = BootOptions[Index].FilePath;
-    if (!((DevicePathType (Node1) == HARDWARE_DEVICE_PATH) &&
-          (DevicePathSubType (Node1) == HW_MEMMAP_DP)) &&
-        !((DevicePathType (Node1) == MEDIA_DEVICE_PATH) &&
-          (DevicePathSubType (Node1) == MEDIA_PIWG_FW_VOL_DP)))
-    {
-      continue;
-    }
-
-    //
-    // If the second device path node is not FvFile(...), then keep the boot
-    // option.
-    //
-    Node2 = NextDevicePathNode (Node1);
-    if ((DevicePathType (Node2) != MEDIA_DEVICE_PATH) ||
-        (DevicePathSubType (Node2) != MEDIA_PIWG_FW_FILE_DP))
-    {
-      continue;
-    }
-
-    // If file is in firmware then keep the entry
-    if (FileIsInFv (BootOptions[Index].FilePath)) {
-      continue;
-    }
-
-    //
-    // Delete the boot option.
-    //
-    Status = EfiBootManagerDeleteLoadOptionVariable (
-               BootOptions[Index].OptionNumber,
-               LoadOptionTypeBoot
-               );
-    DEBUG_CODE_BEGIN ();
-    CHAR16  *DevicePathString;
-
-    DevicePathString = ConvertDevicePathToText (
-                         BootOptions[Index].FilePath,
-                         FALSE,
-                         FALSE
-                         );
-    DEBUG ((
-      EFI_ERROR (Status) ? DEBUG_WARN : DEBUG_VERBOSE,
-      "%a: removing stale Boot#%04x %s: %r\n",
-      __func__,
-      (UINT32)BootOptions[Index].OptionNumber,
-      DevicePathString == NULL ? L"<unavailable>" : DevicePathString,
-      Status
-      ));
-    if (DevicePathString != NULL) {
-      FreePool (DevicePathString);
-    }
-
-    DEBUG_CODE_END ();
-  }
-
-  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
-}
-
 VOID
 RestrictBootOptionsToFirmware (
   VOID
@@ -409,23 +152,24 @@ PlatformRegisterOptionsAndKeys (
   Esc.ScanCode    = SCAN_ESC;
   Esc.UnicodeChar = CHAR_NULL;
   Status          = EfiBootManagerGetBootManagerMenu (&BootOption);
-  ASSERT_EFI_ERROR (Status);
-  Status = EfiBootManagerAddKeyOptionVariable (
-             NULL,
-             (UINT16)BootOption.OptionNumber,
-             0,
-             &F2,
-             NULL
-             );
-  ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
-  Status = EfiBootManagerAddKeyOptionVariable (
-             NULL,
-             (UINT16)BootOption.OptionNumber,
-             0,
-             &Esc,
-             NULL
-             );
-  ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+  if (!EFI_ERROR (Status)) {
+    Status = EfiBootManagerAddKeyOptionVariable (
+               NULL,
+               (UINT16)BootOption.OptionNumber,
+               0,
+               &F2,
+               NULL
+               );
+    ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+    Status = EfiBootManagerAddKeyOptionVariable (
+               NULL,
+               (UINT16)BootOption.OptionNumber,
+               0,
+               &Esc,
+               NULL
+               );
+    ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+  }
 }
 
 EFI_STATUS
@@ -478,6 +222,7 @@ PlatformBootManagerBeforeConsole (
   EFI_STATUS     Status;
   UINT16         FrontPageTimeout;
   RETURN_STATUS  PcdStatus;
+  BOOLEAN        FirmwareSetupEnabled;
 
   DEBUG ((DEBUG_INFO, "PlatformBootManagerBeforeConsole\n"));
   InstallDevicePathCallback ();
@@ -544,14 +289,15 @@ PlatformBootManagerBeforeConsole (
   // Dispatch deferred images after EndOfDxe event and ReadyToLock
   // installation.
   //
-  EfiBootManagerDispatchDeferredImages ();
-
-  //
-  // GPU passthrough only allows Console enablement after ROM image load
-  //
-  PlatformInitializeConsole (
-    XenDetected () ? gXenPlatformConsole : gPlatformConsole
-    );
+  Status = EfiBootManagerDispatchDeferredImages ();
+  if (!EFI_ERROR (Status)) {
+    //
+    // GPU passthrough only allows Console enablement after ROM image load
+    //
+    PlatformInitializeConsole (
+      XenDetected () ? gXenPlatformConsole : gPlatformConsole
+      );
+  }
 
   FrontPageTimeout = GetFrontPageTimeoutFromQemu ();
   PcdStatus        = PcdSet16S (PcdPlatformBootTimeOut, FrontPageTimeout);
@@ -576,6 +322,22 @@ PlatformBootManagerBeforeConsole (
     FrontPageTimeout,
     Status
     ));
+
+  Status = QemuFwCfgParseBool (
+             "opt/org.tianocore/FirmwareSetupSupport",
+             &FirmwareSetupEnabled
+             );
+
+  if (RETURN_ERROR (Status)) {
+    FirmwareSetupEnabled = TRUE;
+  }
+
+  PlatformRegisterFvBootOption (
+    &gUiAppFileGuid,
+    L"EFI Firmware Setup",
+    LOAD_OPTION_ACTIVE | LOAD_OPTION_CATEGORY_APP,
+    FirmwareSetupEnabled
+    );
 
   if (!FeaturePcdGet (PcdBootRestrictToFirmware)) {
     PlatformRegisterOptionsAndKeys ();
@@ -1023,6 +785,7 @@ PreparePciDisplayDevicePath (
   DevicePath = GopDevicePath;
 
   EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
+  EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
 
   return EFI_SUCCESS;
 }
@@ -1112,7 +875,7 @@ PrepareVirtioSerialDevicePath (
 }
 
 EFI_STATUS
-PrepareVirtioKeyboardDevicePath (
+PrepareVirtioInputDevicePath (
   IN EFI_HANDLE  DeviceHandle
   )
 {
@@ -1195,14 +958,15 @@ VisitingAPciInstance (
   PciIo = (EFI_PCI_IO_PROTOCOL *)Instance;
 
   //
-  // Check for all PCI device
+  // Read the device-independent PCI header region
   //
+  ZeroMem (&Pci, sizeof (Pci));
   Status = PciIo->Pci.Read (
                         PciIo,
                         EfiPciIoWidthUint32,
                         0,
-                        sizeof (Pci) / sizeof (UINT32),
-                        &Pci
+                        sizeof (Pci.Hdr) / sizeof (UINT32),
+                        &Pci.Hdr
                         );
   if (EFI_ERROR (Status)) {
     return Status;
@@ -1250,14 +1014,6 @@ DetectAndPreparePlatformPciDevicePath (
 {
   EFI_STATUS  Status;
 
-  Status = PciIo->Attributes (
-                    PciIo,
-                    EfiPciIoAttributeOperationEnable,
-                    EFI_PCI_DEVICE_ENABLE,
-                    NULL
-                    );
-  ASSERT_EFI_ERROR (Status);
-
   //
   // Here we decide whether it is LPC Bridge
   //
@@ -1273,6 +1029,13 @@ DetectAndPreparePlatformPciDevicePath (
     // add IsaSerial to ConOut, ConIn, ErrOut
     //
     DEBUG ((DEBUG_INFO, "Found LPC Bridge device\n"));
+    Status = PciIo->Attributes (
+                      PciIo,
+                      EfiPciIoAttributeOperationEnable,
+                      EFI_PCI_DEVICE_ENABLE,
+                      NULL
+                      );
+    ASSERT_EFI_ERROR (Status);
     PrepareLpcBridgeDevicePath (Handle);
     return EFI_SUCCESS;
   }
@@ -1310,12 +1073,12 @@ DetectAndPreparePlatformPciDevicePath (
   }
 
   if ((Pci->Hdr.VendorId == 0x1af4) && (Pci->Hdr.DeviceId == 0x1052)) {
-    DEBUG ((DEBUG_INFO, "Found virtio keyboard device\n"));
-    PrepareVirtioKeyboardDevicePath (Handle);
+    DEBUG ((DEBUG_INFO, "Found virtio input device\n"));
+    PrepareVirtioInputDevicePath (Handle);
     return EFI_SUCCESS;
   }
 
-  return Status;
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -1410,8 +1173,8 @@ PlatformInitializeConsole (
   Ported from SeaBIOS, src/fw/pciinit.c, *_pci_slot_get_irq()
 
   @param[in]  Handle - Handle of PCI device instance
-  @param[in]  PciIo - PCI IO protocol instance
-  @param[in]  PciHdr - PCI Header register block
+  @param[in]  Instance - PCI IO protocol instance
+  @param[in]  Context - Context pointer (unused)
 
   @retval EFI_SUCCESS - PCI Interrupt Line register configured successfully.
 
@@ -1419,22 +1182,35 @@ PlatformInitializeConsole (
 EFI_STATUS
 EFIAPI
 SetPciIntLine (
-  IN EFI_HANDLE           Handle,
-  IN EFI_PCI_IO_PROTOCOL  *PciIo,
-  IN PCI_TYPE00           *PciHdr
+  IN EFI_HANDLE  Handle,
+  IN VOID        *Instance,
+  IN VOID        *Context
   )
 {
+  EFI_PCI_IO_PROTOCOL       *PciIo;
   EFI_DEVICE_PATH_PROTOCOL  *DevPathNode;
   EFI_DEVICE_PATH_PROTOCOL  *DevPath;
   UINTN                     RootSlot;
   UINTN                     Idx;
+  UINT8                     InterruptPin;
   UINT8                     IrqLine;
   EFI_STATUS                Status;
   UINT32                    RootBusNumber;
 
-  Status = EFI_SUCCESS;
+  PciIo = (EFI_PCI_IO_PROTOCOL *)Instance;
 
-  if (PciHdr->Device.InterruptPin != 0) {
+  Status = PciIo->Pci.Read (
+                        PciIo,
+                        EfiPciIoWidthUint8,
+                        PCI_INT_PIN_OFFSET,
+                        1,
+                        &InterruptPin
+                        );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (InterruptPin != 0) {
     DevPathNode = DevicePathFromHandle (Handle);
     ASSERT (DevPathNode != NULL);
     DevPath = DevPathNode;
@@ -1453,7 +1229,7 @@ SetPciIntLine (
     //
     Status   = EFI_NOT_FOUND;
     RootSlot = 0;
-    Idx      = PciHdr->Device.InterruptPin - 1;
+    Idx      = InterruptPin - 1;
     while (!IsDevicePathEnd (DevPathNode)) {
       if ((DevicePathType (DevPathNode) == HARDWARE_DEVICE_PATH) &&
           (DevicePathSubType (DevPathNode) == HW_PCI_DP))
@@ -1627,7 +1403,11 @@ PciAcpiInitialization (
   //
   // Initialize PCI_INTERRUPT_LINE for applicable present PCI devices
   //
-  VisitAllPciInstances (SetPciIntLine);
+  VisitAllInstancesOfProtocol (
+    &gEfiPciIoProtocolGuid,
+    SetPciIntLine,
+    NULL
+    );
 
   //
   // Set ACPI SCI_EN bit in PMCNTRL
@@ -1933,7 +1713,7 @@ PlatformBootManagerAfterConsole (
   PlatformRegisterFvBootOption (
     &gUefiShellFileGuid,
     L"EFI Internal Shell",
-    LOAD_OPTION_ACTIVE,
+    LOAD_OPTION_ACTIVE | LOAD_OPTION_CATEGORY_APP,
     ShellEnabled
     );
 

@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_WIFI_DRIVER_BINDING__
-#define __EFI_WIFI_DRIVER_BINDING__
+#pragma once
 
 /**
   Tests to see if this driver supports a given controller. If a child device is provided,
@@ -93,7 +92,7 @@ WifiMgrDxeDriverBindingSupported (
   @retval EFI_SUCCESS              The device was started.
   @retval EFI_DEVICE_ERROR         The device could not be started due to a device error.Currently not implemented.
   @retval EFI_OUT_OF_RESOURCES     The request could not be completed due to a lack of resources.
-  @retval Others                   The driver failded to start the device.
+  @retval Others                   The driver failed to start the device.
 
 **/
 EFI_STATUS
@@ -138,5 +137,3 @@ WifiMgrDxeDriverBindingStop (
   IN  UINTN                       NumberOfChildren,
   IN  EFI_HANDLE                  *ChildHandleBuffer OPTIONAL
   );
-
-#endif

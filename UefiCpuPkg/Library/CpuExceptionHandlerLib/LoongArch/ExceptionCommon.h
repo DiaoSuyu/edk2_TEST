@@ -7,10 +7,14 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
-#ifndef EXCEPTION_COMMON_H_
-#define EXCEPTION_COMMON_H_
+#pragma once
+
+#include <Base.h>
 
 #define MAX_DEBUG_MESSAGE_LENGTH  0x100
+#define SMP_BOOT_CPU              BIT0
+#define SMP_RESCHEDULE            BIT1
+#define SMP_CALL_FUNCTION         BIT2
 
 extern INTN  mExceptionKnownNameNum;
 extern INTN  mInterruptKnownNameNum;
@@ -134,5 +138,3 @@ EFIAPI
 GetInterruptType (
   IN EFI_SYSTEM_CONTEXT  SystemContext
   );
-
-#endif

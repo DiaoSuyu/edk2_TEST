@@ -11,6 +11,29 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Terminal.h"
 
 /**
+  Signal WaitForKey and WaitForKeyEx if keys are queued in the EfiKey FIFO.
+
+  ConSplitter checks WaitForKey with CheckEvent() from its own TPL_NOTIFY
+  notify function, where TerminalConInWaitForKey() (also TPL_NOTIFY) cannot be
+  dispatched. Signaling the wait events directly while keys are queued avoids
+  waiting for the next timer interrupt (PcdTimerPeriod) on every key.
+
+  @param  TerminalDevice           Terminal driver private structure.
+
+**/
+STATIC
+VOID
+SignalWaitForKeyIfQueued (
+  IN  TERMINAL_DEV  *TerminalDevice
+  )
+{
+  if (!IsEfiKeyFiFoEmpty (TerminalDevice)) {
+    gBS->SignalEvent (TerminalDevice->SimpleInput.WaitForKey);
+    gBS->SignalEvent (TerminalDevice->SimpleInputEx.WaitForKeyEx);
+  }
+}
+
+/**
   Reads the next keystroke from the input device. The WaitForKey Event can
   be used to test for existence of a keystroke via WaitForEvent () call.
 
@@ -40,6 +63,8 @@ ReadKeyStrokeWorker (
   if (!EfiKeyFiFoRemoveOneKey (TerminalDevice, &KeyData->Key)) {
     return EFI_NOT_READY;
   }
+
+  SignalWaitForKeyIfQueued (TerminalDevice);
 
   return EFI_SUCCESS;
 }
@@ -149,9 +174,9 @@ TerminalConInReadKeyStroke (
 /**
   Check if the key already has been registered.
 
-  If both RegsiteredData and InputData is NULL, then ASSERT().
+  If both RegisteredData and InputData is NULL, then ASSERT().
 
-  @param  RegsiteredData           A pointer to a buffer that is filled in with the
+  @param  RegisteredData           A pointer to a buffer that is filled in with the
                                    keystroke state data for the key that was
                                    registered.
   @param  InputData                A pointer to a buffer that is filled in with the
@@ -164,14 +189,27 @@ TerminalConInReadKeyStroke (
 **/
 BOOLEAN
 IsKeyRegistered (
-  IN EFI_KEY_DATA  *RegsiteredData,
+  IN EFI_KEY_DATA  *RegisteredData,
   IN EFI_KEY_DATA  *InputData
   )
 {
-  ASSERT (RegsiteredData != NULL && InputData != NULL);
+  UINT32  ShiftState;
+  UINT32  InputShiftState;
 
-  if ((RegsiteredData->Key.ScanCode    != InputData->Key.ScanCode) ||
-      (RegsiteredData->Key.UnicodeChar != InputData->Key.UnicodeChar))
+  ASSERT (RegisteredData != NULL && InputData != NULL);
+
+  if ((RegisteredData->Key.ScanCode    != InputData->Key.ScanCode) ||
+      (RegisteredData->Key.UnicodeChar != InputData->Key.UnicodeChar))
+  {
+    return FALSE;
+  }
+
+  /* Do not take EFI_SHIFT_STATE_VALID flag into account when comparing shift states */
+  ShiftState      = RegisteredData->KeyState.KeyShiftState | EFI_SHIFT_STATE_VALID;
+  InputShiftState = InputData->KeyState.KeyShiftState | EFI_SHIFT_STATE_VALID;
+
+  if ((ShiftState != InputShiftState) ||
+      (RegisteredData->KeyState.KeyToggleState != InputData->KeyState.KeyToggleState))
   {
     return FALSE;
   }
@@ -337,6 +375,7 @@ TerminalConInRegisterKeyNotify (
   LIST_ENTRY                     *Link;
   LIST_ENTRY                     *NotifyList;
   TERMINAL_CONSOLE_IN_EX_NOTIFY  *CurrentNotify;
+  UINT32                         ShiftState;
 
   if ((KeyData == NULL) || (NotifyHandle == NULL) || (KeyNotificationFunction == NULL)) {
     return EFI_INVALID_PARAMETER;
@@ -361,6 +400,29 @@ TerminalConInRegisterKeyNotify (
         return EFI_SUCCESS;
       }
     }
+  }
+
+  //
+  // Some components might set only EFI_SHIFT_STATE_VALID flag in KeyShiftState.
+  // Treat such shift state as zero.
+  //
+  ShiftState = KeyData->KeyState.KeyShiftState & ~EFI_SHIFT_STATE_VALID;
+  if ((ShiftState != 0) || (KeyData->KeyState.KeyToggleState != 0)) {
+    //
+    // Shift state and toggle state are not transferred via serial lines, so
+    // the notification functions for the keys with nonzero KeyShiftState or
+    // KeyToggleState will never trigger with this implementation of SimpleTextInEx
+    // protocol.
+    //
+    DEBUG ((
+      DEBUG_VERBOSE,
+      "%a: Attempt to register notifier for the key 0x%04x (scan code 0x%04x) with shift state 0x%08x and toggle state 0x%02x.\n",
+      __func__,
+      KeyData->Key.UnicodeChar,
+      KeyData->Key.ScanCode,
+      KeyData->KeyState.KeyShiftState,
+      KeyData->KeyState.KeyToggleState
+      ));
   }
 
   //
@@ -521,7 +583,7 @@ TerminalConInTimerHandler (
   UINT8                   Input;
   EFI_SERIAL_IO_MODE      *Mode;
   EFI_SERIAL_IO_PROTOCOL  *SerialIo;
-  UINTN                   SerialInTimeOut;
+  UINT64                  TimerInterval;
 
   TerminalDevice = (TERMINAL_DEV *)Context;
 
@@ -537,19 +599,11 @@ TerminalConInTimerHandler (
   //
   Mode = SerialIo->Mode;
   if (Mode->Timeout != TerminalDevice->SerialInTimeOut) {
-    SerialInTimeOut = 0;
-    if (Mode->BaudRate != 0) {
-      //
-      // According to BAUD rate to calculate the timeout value.
-      //
-      SerialInTimeOut = (1 + Mode->DataBits + Mode->StopBits) * 2 * 1000000 / (UINTN)Mode->BaudRate;
-    }
-
     Status = SerialIo->SetAttributes (
                          SerialIo,
                          Mode->BaudRate,
                          Mode->ReceiveFifoDepth,
-                         (UINT32)SerialInTimeOut,
+                         CalculateSerialTimeoutInUs (Mode),
                          (EFI_PARITY_TYPE)(Mode->Parity),
                          (UINT8)Mode->DataBits,
                          (EFI_STOP_BITS_TYPE)(Mode->StopBits)
@@ -558,7 +612,20 @@ TerminalConInTimerHandler (
     if (EFI_ERROR (Status)) {
       TerminalDevice->SerialInTimeOut = 0;
     } else {
-      TerminalDevice->SerialInTimeOut = SerialInTimeOut;
+      TerminalDevice->SerialInTimeOut = Mode->Timeout;
+    }
+  }
+
+  TimerInterval = CalculateTimerIntervalIn100ns (Mode);
+  if (TimerInterval != TerminalDevice->TimerIntervalIn100ns) {
+    Status = gBS->SetTimer (
+                    TerminalDevice->TimerEvent,
+                    TimerPeriodic,
+                    TimerInterval
+                    );
+
+    if (!EFI_ERROR (Status)) {
+      TerminalDevice->TimerIntervalIn100ns = TimerInterval;
     }
   }
 
@@ -597,6 +664,8 @@ TerminalConInTimerHandler (
   // according to different terminal type supported.
   //
   TranslateRawDataToEfiKey (TerminalDevice);
+
+  SignalWaitForKeyIfQueued (TerminalDevice);
 }
 
 /**
@@ -760,7 +829,8 @@ RawFiFoRemoveOneKey (
     return FALSE;
   }
 
-  *Output = TerminalDevice->RawFiFo->Data[Head];
+  *Output                             = TerminalDevice->RawFiFo->Data[Head];
+  TerminalDevice->RawFiFo->Data[Head] = 0;
 
   TerminalDevice->RawFiFo->Head = (UINT8)((Head + 1) % (RAW_FIFO_MAX_NUMBER + 1));
 
@@ -881,6 +951,7 @@ EfiKeyFiFoForNotifyRemoveOneKey (
   }
 
   CopyMem (Output, &EfiKeyFiFo->Data[Head], sizeof (EFI_INPUT_KEY));
+  ZeroMem (&EfiKeyFiFo->Data[Head], sizeof (EFI_INPUT_KEY));
 
   EfiKeyFiFo->Head = (UINT8)((Head + 1) % (FIFO_MAX_NUMBER + 1));
 
@@ -1032,6 +1103,7 @@ EfiKeyFiFoRemoveOneKey (
   }
 
   CopyMem (Output, &TerminalDevice->EfiKeyFiFo->Data[Head], sizeof (EFI_INPUT_KEY));
+  ZeroMem (&TerminalDevice->EfiKeyFiFo->Data[Head], sizeof (EFI_INPUT_KEY));
 
   TerminalDevice->EfiKeyFiFo->Head = (UINT8)((Head + 1) % (FIFO_MAX_NUMBER + 1));
 
@@ -1142,7 +1214,8 @@ UnicodeFiFoRemoveOneKey (
   Head = TerminalDevice->UnicodeFiFo->Head;
   ASSERT (Head < FIFO_MAX_NUMBER + 1);
 
-  *Output = TerminalDevice->UnicodeFiFo->Data[Head];
+  *Output                                 = TerminalDevice->UnicodeFiFo->Data[Head];
+  TerminalDevice->UnicodeFiFo->Data[Head] = 0;
 
   TerminalDevice->UnicodeFiFo->Head = (UINT8)((Head + 1) % (FIFO_MAX_NUMBER + 1));
 }
@@ -2119,7 +2192,14 @@ UnicodeToEfiKey (
     }
 
     if (UnicodeChar == DEL) {
-      if (TerminalDevice->TerminalType == TerminalTypeTtyTerm) {
+      //
+      // Modern terminal emulators (xterm, gnome-terminal, etc.) send DEL (0x7f)
+      // for Backspace. Both TtyTerm and VtUtf8 should interpret this as
+      // CHAR_BACKSPACE for proper Backspace functionality in serial console mode.
+      //
+      if ((TerminalDevice->TerminalType == TerminalTypeTtyTerm) ||
+          (TerminalDevice->TerminalType == TerminalTypeVtUtf8))
+      {
         Key.ScanCode    = SCAN_NULL;
         Key.UnicodeChar = CHAR_BACKSPACE;
       } else {

@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_IP6_MLD_H__
-#define __EFI_IP6_MLD_H__
+#pragma once
 
 #define IP6_UNSOLICITED_REPORT_INTERVAL  10
 
@@ -23,7 +22,7 @@ typedef struct {
 
 //
 // The status of multicast group. It isn't necessary to maintain
-// explicit state of host state diagram. A group with finity
+// explicit state of host state diagram. A group with finite
 // DelayTime (less than 0xffffffff) is in "delaying listener" state. otherwise, it is in
 // "idle listener" state.
 //
@@ -186,5 +185,3 @@ VOID
 Ip6MldTimerTicking (
   IN IP6_SERVICE  *IpSb
   );
-
-#endif

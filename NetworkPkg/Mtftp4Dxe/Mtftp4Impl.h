@@ -15,8 +15,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_MTFTP4_IMPL_H__
-#define __EFI_MTFTP4_IMPL_H__
+#pragma once
 
 #include <Uefi.h>
 
@@ -52,9 +51,9 @@ typedef struct _MTFTP4_PROTOCOL  MTFTP4_PROTOCOL;
 #define MTFTP4_DEFAULT_WINDOWSIZE   1
 #define MTFTP4_TIME_TO_GETMAP       5
 
-#define MTFTP4_STATE_UNCONFIGED  0
-#define MTFTP4_STATE_CONFIGED    1
-#define MTFTP4_STATE_DESTROY     2
+#define MTFTP4_STATE_UNCONFIGURED  0
+#define MTFTP4_STATE_CONFIGURED    1
+#define MTFTP4_STATE_DESTROY       2
 
 ///
 /// Mtftp service block
@@ -219,5 +218,3 @@ Mtftp4RrqStart (
 
 #define MTFTP4_PROTOCOL_FROM_THIS(a)  \
   CR (a, MTFTP4_PROTOCOL, Mtftp4, MTFTP4_PROTOCOL_SIGNATURE)
-
-#endif

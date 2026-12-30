@@ -1,6 +1,6 @@
 /** @file
 
-  Copyright (c) 2017 - 2022, Arm Limited. All rights reserved.
+  Copyright (c) 2017 - 2026, Arm Limited. All rights reserved.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -10,11 +10,12 @@
     - Std or STD - Standard
 **/
 
-#ifndef STANDARD_NAMESPACE_OBJECTS_H_
-#define STANDARD_NAMESPACE_OBJECTS_H_
+#pragma once
 
 #include <AcpiTableGenerator.h>
+#include <HiiFormsGenerator.h>
 #include <SmbiosTableGenerator.h>
+#include <AbstractToken.h>
 
 #pragma pack(1)
 
@@ -27,9 +28,17 @@
     to identify a Configuration Manager object.
 
   This can be used to differentiate between instances of
-  objects of the same types. The identification scheme is
-  implementation defined and is defined by the Configuration
-  Manager.
+  objects of the same types. When bit 0 is clear, the
+  identification scheme is implementation defined and is
+  defined by the Configuration Manager.
+
+  Tokens are also used by table generators to look up
+  previously generated tables. To aid with this, the concept
+  of an abstract token exists, allowing generators to
+  define arbitrary tokens to identify generated tables.
+  When bit 1 is set, the token is an abstract token and
+  refers to generated tables. The format of an abstract
+  token is shown below.
 
   Typically the token is used to identify a specific instance
   from a set of objects in a call to the GetObject()/SetObject(),
@@ -40,6 +49,20 @@
 **/
 typedef UINTN CM_OBJECT_TOKEN;
 
+/**
+  A type representing a SMBIOS structure/table type.
+
+  Types 0 through 127 (7Fh) are reserved for and defined by the
+  SMBIOS specification.
+  Types 128 through 256 (80h to FFh) are available for system and
+  OEM-specific information.
+
+  Note: This Dynamic SMBIOS table generation implementation defines
+  TableType FFh as a NULL table which is used by the Dynamic
+  SMBIOS table dispatcher to terminate the dependency sequence.
+*/
+typedef UINT8 SMBIOS_TABLE_TYPE;
+
 /** The ESTD_OBJECT_ID enum describes the Object IDs
     in the Standard Namespace.
 */
@@ -47,6 +70,7 @@ typedef enum StdObjectID {
   EStdObjCfgMgrInfo = 0x00000000, ///< 0 - Configuration Manager Info
   EStdObjAcpiTableList,           ///< 1 - ACPI table Info List
   EStdObjSmbiosTableList,         ///< 2 - SMBIOS table Info List
+  EStdObjHiiFormsList,            ///< 3 - Hii Forms Info List
   EStdObjMax
 } ESTD_OBJECT_ID;
 
@@ -127,6 +151,9 @@ typedef struct CmAStdObjAcpiTableInfo {
   to NULL.
 */
 typedef struct CmStdObjSmbiosTableInfo {
+  /// SMBIOS Structure/Table Type
+  SMBIOS_TABLE_TYPE            TableType;
+
   /// The SMBIOS Table Generator ID
   SMBIOS_TABLE_GENERATOR_ID    TableGeneratorId;
 
@@ -134,6 +161,16 @@ typedef struct CmStdObjSmbiosTableInfo {
   SMBIOS_STRUCTURE             *SmbiosTableData;
 } CM_STD_OBJ_SMBIOS_TABLE_INFO;
 
-#pragma pack()
+/** A structure used to describe the HII form generators to be invoked.
+*/
+typedef struct CmStdObjHiiFormInfo {
+  /// The HII form generator ID
+  HII_FORM_GENERATOR_ID    FormGeneratorId;
 
-#endif // STANDARD_NAMESPACE_OBJECTS_H_
+  /// Form variant ID. Can be used to distinguish
+  /// between different form versions, and generate
+  /// forms accordingly
+  UINT32                   FormVariantId;
+} CM_STD_OBJ_HII_FORM_INFO;
+
+#pragma pack()

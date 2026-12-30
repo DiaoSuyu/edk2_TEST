@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _DNS_DHCP_H_
-#define _DNS_DHCP_H_
+#pragma once
 
 //
 // DHCP DNS related
@@ -38,7 +37,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 typedef struct {
   UINT32              *ServerCount;
   EFI_IPv4_ADDRESS    *ServerList;
-} DNS4_SERVER_INFOR;
+} DNS4_SERVER_INFO;
 
 //
 // The required Dns6 server information.
@@ -46,7 +45,7 @@ typedef struct {
 typedef struct {
   UINT32              *ServerCount;
   EFI_IPv6_ADDRESS    *ServerList;
-} DNS6_SERVER_INFOR;
+} DNS6_SERVER_INFO;
 
 #pragma pack()
 
@@ -55,7 +54,7 @@ typedef struct {
 
   @param  Dhcp4            The DHCP4 protocol.
   @param  Packet           Packet waiting for parse.
-  @param  DnsServerInfor   The required Dns4 server information.
+  @param  DnsServerInfo    The required Dns4 server information.
 
   @retval EFI_SUCCESS           The DNS information is got from the DHCP ACK.
   @retval EFI_NO_MAPPING        DHCP failed to acquire address and other information.
@@ -67,7 +66,7 @@ EFI_STATUS
 ParseDhcp4Ack (
   IN EFI_DHCP4_PROTOCOL  *Dhcp4,
   IN EFI_DHCP4_PACKET    *Packet,
-  IN DNS4_SERVER_INFOR   *DnsServerInfor
+  IN DNS4_SERVER_INFO    *DnsServerInfo
   );
 
 /**
@@ -136,5 +135,3 @@ GetDns6ServerFromDhcp6 (
   OUT UINT32            *DnsServerCount,
   OUT EFI_IPv6_ADDRESS  **DnsServerList
   );
-
-#endif

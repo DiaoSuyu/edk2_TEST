@@ -154,7 +154,7 @@ WifiMgrDxeDriverBindingSupported (
   @retval EFI_SUCCESS              The device was started.
   @retval EFI_DEVICE_ERROR         The device could not be started due to a device error.Currently not implemented.
   @retval EFI_OUT_OF_RESOURCES     The request could not be completed due to a lack of resources.
-  @retval Others                   The driver failded to start the device.
+  @retval Others                   The driver failed to start the device.
 
 **/
 EFI_STATUS
@@ -260,7 +260,7 @@ WifiMgrDxeDriverBindingStart (
     WiFiProfileSyncProtocol->GetProfile (Nic->ConnectPendingNetwork, Nic->MacAddress);
     if (Nic->ConnectPendingNetwork != NULL) {
       Status = WifiMgrConnectToNetwork (Nic, Nic->ConnectPendingNetwork);
-      if (!EFI_ERROR (Status)) {
+      if (EFI_ERROR (Status)) {
         goto ERROR1;
       }
 
@@ -293,9 +293,18 @@ WifiMgrDxeDriverBindingStart (
       goto ERROR2;
     }
 
-    Status = gBS->SetTimer (Nic->TickTimer, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (500));
-    if (EFI_ERROR (Status)) {
-      goto ERROR3;
+    //
+    // Connect to profile from last boot if available
+    //
+    if ((Nic->CurrentOperateNetwork != NULL) && Nic->CurrentOperateNetwork->IsAvailable) {
+      Status = gBS->SetTimer (
+                      Nic->TickTimer,
+                      TimerPeriodic,
+                      EFI_TIMER_PERIOD_MILLISECONDS (500)
+                      );
+      if (EFI_ERROR (Status)) {
+        goto ERROR3;
+      }
     }
 
     Nic->ConnectState = WifiMgrDisconnected;

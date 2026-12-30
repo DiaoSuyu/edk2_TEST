@@ -2,6 +2,7 @@
   Produces Simple Text Input Protocol, Simple Text Input Extended Protocol and
   Simple Text Output Protocol upon Serial IO Protocol.
 
+Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.<BR>
 Copyright (c) 2006 - 2019, Intel Corporation. All rights reserved.<BR>
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -78,6 +79,7 @@ TERMINAL_DEV  mTerminalDevTemplate = {
   },
   NULL, // TerminalConsoleModeData
   0,    // SerialInTimeOut
+  0,    // TimerInterval
 
   NULL, // RawFifo
   NULL, // UnicodeFiFo
@@ -114,11 +116,34 @@ TERMINAL_DEV  mTerminalDevTemplate = {
 TERMINAL_CONSOLE_MODE_DATA  mTerminalConsoleModeData[] = {
   { 80,  25 },
   { 80,  50 },
-  { 100, 31 },
+  { 100, 31 },  //  800 x 600
+  { 128, 40 },  // 1024 x 768
+  { 160, 42 },  // 1280 x 800
+  { 240, 56 },  // 1920 x 1080
   //
   // New modes can be added here.
   //
 };
+
+// Look up table for the number of half bits for each parity type defined in EFI_PARITY_TYPE.
+static CONST UINT8  mParityHalfBits[] = {
+  0, // DefaultParity (unspecified)
+  0, // NoParity
+  2, // EvenParity
+  2, // OddParity
+  2, // MarkParity
+  2  // SpaceParity
+};
+STATIC_ASSERT (ARRAY_SIZE (mParityHalfBits) == (SpaceParity + 1), "EFI_PARITY_TYPE size mismatch");
+
+// Look up table for the number of half bits for each stop bits type defined in EFI_STOP_BITS_TYPE.
+static CONST UINT8  mStopHalfBits[] = {
+  0, // DefaultStopBits (unspecified)
+  2, // OneStopBit
+  3, // OneFiveStopBits
+  4  // TwoStopBits
+};
+STATIC_ASSERT (ARRAY_SIZE (mStopHalfBits) == (TwoStopBits + 1), "EFI_STOP_BITS_TYPE size mismatch");
 
 /**
   Convert the GUID representation of terminal type to enum type.
@@ -267,6 +292,102 @@ TerminalDriverBindingSupported (
 }
 
 /**
+  Return the number of half-bits in a serial frame, or zero for unknown framing.
+
+  @param[in] Mode  Current serial I/O mode.
+**/
+STATIC
+UINT32
+GetSerialFrameHalfBits (
+  IN CONST EFI_SERIAL_IO_MODE  *Mode
+  )
+{
+  if ((Mode->DataBits == 0) || (Mode->DataBits > MAX_UINT8) ||
+      (Mode->Parity == DefaultParity) || (Mode->Parity >= ARRAY_SIZE (mParityHalfBits)) ||
+      (Mode->StopBits == DefaultStopBits) || (Mode->StopBits >= ARRAY_SIZE (mStopHalfBits)))
+  {
+    return 0;
+  }
+
+  return 2 * (1 + Mode->DataBits) + mParityHalfBits[Mode->Parity] + mStopHalfBits[Mode->StopBits];
+}
+
+/**
+  Calculate the per-character Serial I/O timeout, allowing two frame times.
+
+  @param[in] Mode  Current serial I/O mode, or NULL if unavailable.
+
+  @return Timeout in microseconds, rounded up, or zero to request the device
+          default if the baud rate or framing is unknown.
+**/
+UINT32
+CalculateSerialTimeoutInUs (
+  IN CONST EFI_SERIAL_IO_MODE  *Mode OPTIONAL
+  )
+{
+  UINT32  FrameHalfBits;
+  UINT32  Timeout;
+  UINT64  Remainder;
+
+  if ((Mode == NULL) || (Mode->BaudRate == 0)) {
+    return 0;
+  }
+
+  FrameHalfBits = GetSerialFrameHalfBits (Mode);
+  if (FrameHalfBits == 0) {
+    return 0;
+  }
+
+  // Two frames contain FrameHalfBits whole bit periods.
+  Timeout = (UINT32)DivU64x64Remainder (FrameHalfBits * 1000000U, Mode->BaudRate, &Remainder);
+  if (Remainder != 0) {
+    Timeout++;
+  }
+
+  return Timeout;
+}
+
+/**
+  Calculate the time to fill half the serial receive FIFO. KEYBOARD_TIMER_INTERVAL
+  is returned if the mode is invalid, or the frame size is undetermined, or the
+  calculated interval exceeds KEYBOARD_TIMER_INTERVAL.
+
+  @param[in] Mode  Current serial I/O mode, or NULL if unavailable.
+
+  @return Polling interval in 100 ns units.
+**/
+UINT64
+CalculateTimerIntervalIn100ns (
+  IN CONST EFI_SERIAL_IO_MODE  *Mode OPTIONAL
+  )
+{
+  UINT32  FrameHalfBits;
+  UINT64  TimeIn100ns;
+  UINT64  Remainder;
+
+  if ((Mode == NULL) || (Mode->BaudRate == 0) || (Mode->ReceiveFifoDepth == 0)) {
+    return KEYBOARD_TIMER_INTERVAL;
+  }
+
+  FrameHalfBits = GetSerialFrameHalfBits (Mode);
+  if (FrameHalfBits == 0) {
+    return KEYBOARD_TIMER_INTERVAL;
+  }
+
+  // 10,000,000 ticks/second divided by two for half-bits and two for half the FIFO.
+  TimeIn100ns = DivU64x64Remainder (
+                  MultU64x32 (MultU64x32 (FrameHalfBits, Mode->ReceiveFifoDepth), 2500000),
+                  Mode->BaudRate,
+                  &Remainder
+                  );
+  if (Remainder != 0) {
+    TimeIn100ns++;
+  }
+
+  return MIN (TimeIn100ns, KEYBOARD_TIMER_INTERVAL);
+}
+
+/**
   Free notify functions list.
 
   @param  ListHead               The list head
@@ -375,6 +496,7 @@ StartTerminalStateMachine (
   )
 {
   EFI_STATUS  Status;
+  UINT64      TimerInterval;
 
   Status = gBS->CreateEvent (
                   EVT_TIMER | EVT_NOTIFY_SIGNAL,
@@ -383,14 +505,9 @@ StartTerminalStateMachine (
                   TerminalDevice,
                   &TerminalDevice->TimerEvent
                   );
-  ASSERT_EFI_ERROR (Status);
-
-  Status = gBS->SetTimer (
-                  TerminalDevice->TimerEvent,
-                  TimerPeriodic,
-                  KEYBOARD_TIMER_INTERVAL
-                  );
-  ASSERT_EFI_ERROR (Status);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
 
   Status = gBS->CreateEvent (
                   EVT_TIMER,
@@ -399,7 +516,27 @@ StartTerminalStateMachine (
                   NULL,
                   &TerminalDevice->TwoSecondTimeOut
                   );
-  ASSERT_EFI_ERROR (Status);
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (TerminalDevice->TimerEvent);
+    return;
+  }
+
+  // Arm the timer with the calculated interval after both events are created.
+  TimerInterval = CalculateTimerIntervalIn100ns (
+                    TerminalDevice->SerialIo == NULL ? NULL : TerminalDevice->SerialIo->Mode
+                    );
+  Status = gBS->SetTimer (
+                  TerminalDevice->TimerEvent,
+                  TimerPeriodic,
+                  TimerInterval
+                  );
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (TerminalDevice->TimerEvent);
+    gBS->CloseEvent (TerminalDevice->TwoSecondTimeOut);
+    return;
+  }
+
+  TerminalDevice->TimerIntervalIn100ns = TimerInterval;
 }
 
 /**
@@ -479,7 +616,6 @@ TerminalDriverBindingStart (
   EFI_DEVICE_PATH_PROTOCOL             *Vendor;
   EFI_HANDLE                           SerialIoHandle;
   EFI_SERIAL_IO_MODE                   *Mode;
-  UINTN                                SerialInTimeOut;
   TERMINAL_DEV                         *TerminalDevice;
   UINT8                                TerminalType;
   EFI_OPEN_PROTOCOL_INFORMATION_ENTRY  *OpenInfoBuffer;
@@ -714,18 +850,12 @@ TerminalDriverBindingStart (
   //
   // Set the timeout value of serial buffer for keystroke response performance issue
   //
-  Mode = TerminalDevice->SerialIo->Mode;
-
-  SerialInTimeOut = 0;
-  if (Mode->BaudRate != 0) {
-    SerialInTimeOut = (1 + Mode->DataBits + Mode->StopBits) * 2 * 1000000 / (UINTN)Mode->BaudRate;
-  }
-
+  Mode   = TerminalDevice->SerialIo->Mode;
   Status = TerminalDevice->SerialIo->SetAttributes (
                                        TerminalDevice->SerialIo,
                                        Mode->BaudRate,
                                        Mode->ReceiveFifoDepth,
-                                       (UINT32)SerialInTimeOut,
+                                       CalculateSerialTimeoutInUs (Mode),
                                        (EFI_PARITY_TYPE)(Mode->Parity),
                                        (UINT8)Mode->DataBits,
                                        (EFI_STOP_BITS_TYPE)(Mode->StopBits)
@@ -740,7 +870,7 @@ TerminalDriverBindingStart (
     //
     TerminalDevice->SerialInTimeOut = 0;
   } else {
-    TerminalDevice->SerialInTimeOut = SerialInTimeOut;
+    TerminalDevice->SerialInTimeOut = Mode->Timeout;
   }
 
   SimpleTextOutput = &TerminalDevice->SimpleTextOutput;
@@ -1261,19 +1391,21 @@ TerminalRemoveConsoleDevVariable (
   FreePool (OriginalVariable);
 
   if (FoundOne) {
-    VariableSize = GetDevicePathSize (NewVariable);
+    if (NewVariable != NULL) {
+      VariableSize = GetDevicePathSize (NewVariable);
 
-    Status = gRT->SetVariable (
-                    VariableName,
-                    &gEfiGlobalVariableGuid,
-                    EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
-                    VariableSize,
-                    NewVariable
-                    );
-    //
-    // Shrinking variable with existing variable driver implementation shouldn't fail.
-    //
-    ASSERT_EFI_ERROR (Status);
+      Status = gRT->SetVariable (
+                      VariableName,
+                      &gEfiGlobalVariableGuid,
+                      EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+                      VariableSize,
+                      NewVariable
+                      );
+      //
+      // Shrinking variable with existing variable driver implementation shouldn't fail.
+      //
+      ASSERT_EFI_ERROR (Status);
+    }
   }
 
   if (NewVariable != NULL) {

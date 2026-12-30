@@ -1,5 +1,5 @@
 /** @file
-Header file for Elf64 convert solution
+Function prototype for the ELF64 to PE32+ converter.
 
 Copyright (c) 2010 - 2018, Intel Corporation. All rights reserved.<BR>
 
@@ -7,13 +7,10 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef _ELF_64_CONVERT_
-#define _ELF_64_CONVERT_
+#pragma once
 
 BOOLEAN
 InitializeElf64 (
   UINT8               *FileBuffer,
   ELF_FUNCTION_TABLE  *ElfFunctions
   );
-
-#endif

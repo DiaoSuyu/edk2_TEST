@@ -3,6 +3,7 @@
 
   Copyright (c) 2017, Linaro Limited. All rights reserved.<BR>
   Copyright (c) 2018 - 2022, Arm Limited. All rights reserved.<BR>
+  Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.<BR>
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -10,7 +11,9 @@
   - IO Remapping Table, Platform Design Document, Revision E.d, Feb 2022
     (https://developer.arm.com/documentation/den0049/)
   - IO Remapping Table, Platform Design Document, Revision E.e, Sept 2022
-      (https://developer.arm.com/documentation/den0049/)
+    (https://developer.arm.com/documentation/den0049/)
+  - IO Remapping Table, Platform Design Document, Revision E.f, April 2024
+    (https://developer.arm.com/documentation/den0049/)
 
   @par Glossary:
   - Ref  : Reference
@@ -18,8 +21,7 @@
   - Desc : Descriptor
 **/
 
-#ifndef __IO_REMAPPING_TABLE_H__
-#define __IO_REMAPPING_TABLE_H__
+#pragma once
 
 #include <IndustryStandard/Acpi.h>
 
@@ -27,6 +29,7 @@
 #define EFI_ACPI_IO_REMAPPING_TABLE_REVISION_04  0x4   // Deprecated
 #define EFI_ACPI_IO_REMAPPING_TABLE_REVISION_05  0x5
 #define EFI_ACPI_IO_REMAPPING_TABLE_REVISION_06  0x6
+#define EFI_ACPI_IO_REMAPPING_TABLE_REVISION_07  0x7
 
 #define EFI_ACPI_IORT_TYPE_ITS_GROUP     0x0
 #define EFI_ACPI_IORT_TYPE_NAMED_COMP    0x1
@@ -35,6 +38,7 @@
 #define EFI_ACPI_IORT_TYPE_SMMUv3        0x4
 #define EFI_ACPI_IORT_TYPE_PMCG          0x5
 #define EFI_ACPI_IORT_TYPE_RMR           0x6
+#define EFI_ACPI_IORT_TYPE_IWB           0x7
 
 #define EFI_ACPI_IORT_MEM_ACCESS_PROP_CCA  BIT0
 
@@ -80,7 +84,10 @@
 #define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_FWD_SUPPORTED    BIT2
 
 #define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_UNSUPPORTED  0x0
-#define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_SUPPORTED    BIT1
+#define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_SUPPORTED    BIT0
+
+#define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_MIN_CAPABILITY  0x00
+#define EFI_ACPI_IORT_ROOT_COMPLEX_PASID_MAX_CAPABILITY  0x14
 
 #define EFI_ACPI_IORT_RMR_REMAP_NOT_PERMITTED  0x0
 #define EFI_ACPI_IORT_RMR_REMAP_PERMITTED      BIT0
@@ -145,7 +152,7 @@ typedef struct {
 } EFI_ACPI_6_0_IO_REMAPPING_ITS_NODE;
 
 ///
-/// Node type 1: root complex node
+/// Node type 2: root complex node
 ///
 typedef struct {
   EFI_ACPI_6_0_IO_REMAPPING_NODE    Node;
@@ -164,7 +171,7 @@ typedef struct {
 } EFI_ACPI_6_0_IO_REMAPPING_RC_NODE;
 
 ///
-/// Node type 2: named component node
+/// Node type 1: named component node
 ///
 typedef struct {
   EFI_ACPI_6_0_IO_REMAPPING_NODE    Node;
@@ -274,6 +281,16 @@ typedef struct {
   // EFI_ACPI_6_0_IO_REMAPPING_MEM_RANGE_DESC   MemRangeDesc[1];
 } EFI_ACPI_6_0_IO_REMAPPING_RMR_NODE;
 
-#pragma pack()
+///
+/// Node type 7: IWB node
+///
+typedef struct {
+  EFI_ACPI_6_0_IO_REMAPPING_NODE    Node;
 
-#endif
+  UINT64                            ConfigFrameBase;
+  UINT16                            IwbIndex;
+  // UINT8                                ObjectName[];
+  // EFI_ACPI_6_0_IO_REMAPPING_ID_TABLE   IdMapping[1];
+} EFI_ACPI_6_0_IO_REMAPPING_IWB_NODE;
+
+#pragma pack()

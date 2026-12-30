@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_DHCP4_IO_H__
-#define __EFI_DHCP4_IO_H__
+#pragma once
 
 #include <Uefi.h>
 
@@ -89,6 +88,7 @@ DhcpSetState (
                                     sent.
 
   @retval EFI_OUT_OF_RESOURCES  Failed to allocate resources for the packet
+  @retval EFI_INVALID_PARAMETER Required parameters or DHCP state are missing or invalid
   @retval EFI_ACCESS_DENIED     Failed to transmit the packet through UDP
   @retval EFI_SUCCESS           The message is sent
   @retval other                 Other error occurs
@@ -184,4 +184,23 @@ DhcpOnPacketSent (
   VOID           *Context
   );
 
-#endif
+/**
+  Remove malformed non-Alert options from the private packet copy.
+
+  Some DHCP servers send optional options with a format that does not
+  strictly comply with RFC standards. Alert options consumed by the
+  DHCP state machine must remain strictly validated, but malformed
+  non-Alert options can be safely removed from the private packet copy
+  before strict validation.
+
+  RFC 3396 allows an option to be split across several same-tag
+  instances. The merged length is used for validation; if the merged
+  value fails, all instances of that tag are removed.
+
+  @param[in, out] Packet  The DHCP packet to sanitize.
+
+**/
+VOID
+DhcpRemoveMalformedNonAlertOptions (
+  IN OUT EFI_DHCP4_PACKET  *Packet
+  );

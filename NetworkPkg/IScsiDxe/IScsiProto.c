@@ -1,7 +1,7 @@
 /** @file
   The implementation of iSCSI protocol based on RFC3720.
 
-Copyright (c) 2004 - 2018, Intel Corporation. All rights reserved.<BR>
+Copyright (c) 2004 - 2025, Intel Corporation. All rights reserved.<BR>
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
@@ -18,7 +18,7 @@ UINT32  mDataSegPad = 0;
 
 **/
 VOID
-IScsiAttatchConnection (
+IScsiAttachConnection (
   IN OUT ISCSI_SESSION     *Session,
   IN OUT ISCSI_CONNECTION  *Conn
   )
@@ -35,7 +35,7 @@ IScsiAttatchConnection (
 
 **/
 VOID
-IScsiDetatchConnection (
+IScsiDetachConnection (
   IN OUT ISCSI_CONNECTION  *Conn
   )
 {
@@ -485,7 +485,7 @@ IScsiSessionLogin (
       return EFI_OUT_OF_RESOURCES;
     }
 
-    IScsiAttatchConnection (Session, Conn);
+    IScsiAttachConnection (Session, Conn);
 
     //
     // Login through the newly created connection.
@@ -494,7 +494,7 @@ IScsiSessionLogin (
     Status = IScsiConnLogin (Conn, Session->ConfigData->SessionConfigData.ConnectTimeout);
     if (EFI_ERROR (Status)) {
       IScsiConnReset (Conn);
-      IScsiDetatchConnection (Conn);
+      IScsiDetachConnection (Conn);
       IScsiDestroyConnection (Conn);
     }
 
@@ -1130,7 +1130,7 @@ IScsiUpdateTargetAddress (
 
     //
     // RFC 3720 defines format of the TargetAddress=domainname[:port][,portal-group-tag]
-    // The domainname can be specified as either a DNS host name, adotted-decimal IPv4 address,
+    // The domainname can be specified as either a DNS host name, a dotted-decimal IPv4 address,
     // or a bracketed IPv6 address as specified in [RFC2732].
     //
     if (NET_IS_DIGIT (TargetAddress[0])) {
@@ -1483,7 +1483,7 @@ ON_EXIT:
 
   if (EFI_ERROR (Status)) {
     //
-    // Free the Nbufs in this NbufList and the NbufList itself.
+    // Free the network buffers in this list and the NbufList itself.
     //
     IScsiFreeNbufList (NbufList);
   }
@@ -1671,7 +1671,7 @@ IScsiCheckOpParams (
   }
 
   //
-  // DataSequenceInorder: result function is OR.
+  // DataSequenceInOrder: result function is OR.
   //
   if (!Session->DataSequenceInOrder) {
     Value = IScsiGetValueByKeyFromList (KeyValueList, ISCSI_KEY_DATA_SEQUENCE_IN_ORDER);
@@ -1880,6 +1880,8 @@ IScsiBuildKeyValueList (
 {
   LIST_ENTRY            *ListHead;
   ISCSI_KEY_VALUE_PAIR  *KeyValuePair;
+  EFI_STATUS            Status;
+  UINT32                Result;
 
   ListHead = AllocatePool (sizeof (LIST_ENTRY));
   if (ListHead == NULL) {
@@ -1903,9 +1905,14 @@ IScsiBuildKeyValueList (
       Data++;
     }
 
-    if (*Data == '=') {
+    // Here Len must not be zero.
+    // The value of Len is size of data buffer. Actually, Data is make up of strings.
+    // AuthMethod=None\0TargetAlias=LIO Target\0 TargetPortalGroupTag=1\0
+    // (1) Len == 0, *Data != '=' goto ON_ERROR
+    // (2) *Data == '=', Len != 0 normal case.
+    // (3) *Data == '=', Len == 0, Between Data and Len are mismatch, Len isn't all size of data, as error.
+    if ((Len > 0) && (*Data == '=')) {
       *Data = '\0';
-
       Data++;
       Len--;
     } else {
@@ -1915,10 +1922,22 @@ IScsiBuildKeyValueList (
 
     KeyValuePair->Value = Data;
 
-    InsertTailList (ListHead, &KeyValuePair->List);
+    Status = SafeUint32Add ((UINT32)AsciiStrnLenS (KeyValuePair->Value, Len), 1, &Result);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "%a Memory Overflow is Detected.\n", __func__));
+      FreePool (KeyValuePair);
+      goto ON_ERROR;
+    }
 
-    Data += AsciiStrLen (KeyValuePair->Value) + 1;
-    Len  -= (UINT32)AsciiStrLen (KeyValuePair->Value) + 1;
+    Status = SafeUint32Sub (Len, Result, &Len);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "%a Out of bound memory access Detected.\n", __func__));
+      FreePool (KeyValuePair);
+      goto ON_ERROR;
+    }
+
+    InsertTailList (ListHead, &KeyValuePair->List);
+    Data += Result;
   }
 
   return ListHead;
@@ -2272,7 +2291,7 @@ IScsiNewScsiCmdPdu (
   if (Session->ImmediateData && (Packet->OutTransferLength != 0)) {
     //
     // Send immediate data in this SCSI Command PDU. The length of the immediate
-    // data is the minimum of FirstBurstLength, the data length to be xfered, and
+    // data is the minimum of FirstBurstLength, the data length to be transferred, and
     // the MaxRecvdataSegmentLength on this connection.
     //
     ImmediateDataLen = MIN (Session->FirstBurstLength, Packet->OutTransferLength);
@@ -2575,7 +2594,7 @@ IScsiSendDataOutPduSequence (
   @retval EFI_SUCCESS          The check on the Data IN PDU is passed and some update
                                actions are taken.
   @retval EFI_PROTOCOL_ERROR   Some kind of iSCSI protocol error occurred.
-  @retval EFI_BAD_BUFFER_SIZEE The buffer was not the proper size for the request.
+  @retval EFI_BAD_BUFFER_SIZE  The buffer was not the proper size for the request.
   @retval Others               Other errors as indicated.
 
 **/
@@ -2682,6 +2701,7 @@ IScsiOnR2TRcvd (
   EFI_STATUS               Status;
   ISCSI_XFER_CONTEXT       *XferContext;
   UINT8                    *Data;
+  UINT32                   TransferLength;
 
   R2THdr = (ISCSI_READY_TO_TRANSFER *)NetbufGetByte (Pdu, 0, NULL);
   if (R2THdr == NULL) {
@@ -2712,7 +2732,12 @@ IScsiOnR2TRcvd (
   XferContext->Offset            = R2THdr->BufferOffset;
   XferContext->DesiredLength     = R2THdr->DesiredDataTransferLength;
 
-  if (((XferContext->Offset + XferContext->DesiredLength) > Packet->OutTransferLength) ||
+  Status = SafeUint32Add (XferContext->Offset, XferContext->DesiredLength, &TransferLength);
+  if (EFI_ERROR (Status)) {
+    return EFI_PROTOCOL_ERROR;
+  }
+
+  if ((TransferLength > Packet->OutTransferLength) ||
       (XferContext->DesiredLength > Tcb->Conn->Session->MaxBurstLength)
       )
   {
@@ -2735,10 +2760,10 @@ IScsiOnR2TRcvd (
   @param[in]       Tcb      The task control block.
   @param[in, out]  Packet   The EXT SCSI PASS THRU request packet.
 
-  @retval EFI_SUCCESS        The Response PDU is processed.
-  @retval EFI_PROTOCOL_ERROR Some kind of iSCSI protocol error occurred.
-  @retval EFI_BAD_BUFFER_SIZEE The buffer was not the proper size for the request.
-  @retval Others             Other errors as indicated.
+  @retval EFI_SUCCESS          The Response PDU is processed.
+  @retval EFI_PROTOCOL_ERROR   Some kind of iSCSI protocol error occurred.
+  @retval EFI_BAD_BUFFER_SIZE  The buffer was not the proper size for the request.
+  @retval Others               Other errors as indicated.
 
 **/
 EFI_STATUS
@@ -3198,7 +3223,7 @@ IScsiSessionAbort (
 
     IScsiConnReset (Conn);
 
-    IScsiDetatchConnection (Conn);
+    IScsiDetachConnection (Conn);
     IScsiDestroyConnection (Conn);
   }
 

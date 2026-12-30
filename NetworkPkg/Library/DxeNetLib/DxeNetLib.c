@@ -92,7 +92,7 @@ GLOBAL_REMOVE_IF_UNREFERENCED UINT32  mSyslogPacketSeq  = 0xDEADBEEF;
 
 //
 // You can change mSyslogDstMac mSyslogDstIp and mSyslogSrcIp
-// here to direct the syslog packets to the syslog deamon. The
+// here to direct the syslog packets to the syslog daemon. The
 // default is broadcast to both the ethernet and IP.
 //
 GLOBAL_REMOVE_IF_UNREFERENCED UINT8   mSyslogDstMac[NET_ETHER_ADDR_LEN] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
@@ -844,7 +844,7 @@ NetIp6IsNetEqual (
   UINT8  Bit;
   UINT8  Mask;
 
-  ASSERT ((Ip1 != NULL) && (Ip2 != NULL) && (PrefixLength < IP6_PREFIX_MAX));
+  ASSERT ((Ip1 != NULL) && (Ip2 != NULL) && (PrefixLength <= IP6_PREFIX_MAX));
 
   if (PrefixLength == 0) {
     return TRUE;
@@ -1325,7 +1325,7 @@ NetIsInHandleBuffer (
 }
 
 /**
-  Initialize the netmap. Netmap is a reposity to keep the <Key, Value> pairs.
+  Initialize the netmap. Netmap is a repository to keep the <Key, Value> pairs.
 
   Initialize the forward and backward links of two head nodes donated by Map->Used
   and Map->Recycled of two doubly linked lists.
@@ -1468,7 +1468,7 @@ NetMapAllocItem (
   Head = &Map->Recycled;
 
   if (IsListEmpty (Head)) {
-    for (Index = 0; Index < NET_MAP_INCREAMENT; Index++) {
+    for (Index = 0; Index < NET_MAP_INCREMENT; Index++) {
       Item = AllocatePool (sizeof (NET_MAP_ITEM));
 
       if (Item == NULL) {
@@ -2438,7 +2438,129 @@ NetLibGetMacString (
 }
 
 /**
-  Detect media status for specified network device.
+  Get media status from Simple Network Protocol (SNP).
+
+  This function calls EFI_SIMPLE_NETWORK_PROTOCOL.GetStatus() to refresh
+  the media state and returns the current MediaPresent field from the SNP
+  mode data.
+
+  @param[in]  Snp           The Simple Network Protocol instance.
+  @param[out] MediaPresent  The pointer to receive the media present status.
+
+  @retval EFI_SUCCESS           MediaPresent is returned successfully.
+  @retval EFI_INVALID_PARAMETER Snp is NULL or MediaPresent is NULL.
+  @retval Others                Error returned by Snp->GetStatus().
+
+**/
+STATIC
+EFI_STATUS
+NetLibSnpGetMediaStatus (
+  IN  EFI_SIMPLE_NETWORK_PROTOCOL  *Snp,
+  OUT BOOLEAN                      *MediaPresent
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      InterruptStatus;
+
+  if ((Snp == NULL) || (MediaPresent == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = Snp->GetStatus (Snp, &InterruptStatus, NULL);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  *MediaPresent = Snp->Mode->MediaPresent;
+  return EFI_SUCCESS;
+}
+
+/**
+  Wait for media to become present using Simple Network Protocol (SNP).
+
+  This helper polls SNP media state using GetStatus(). It returns immediately
+  if media is already present or if the timeout is zero. Otherwise, it waits in
+  MEDIA_STATE_DETECT_TIME_INTERVAL increments until media becomes present or the
+  timeout expires.
+
+  @param[in]  Snp           The Simple Network Protocol instance to query.
+  @param[in]  Timeout       The maximum number of 100ns units to wait. Zero
+                            means detect once and return immediately.
+  @param[out] MediaPresent  The pointer to receive the media present state.
+
+  @retval EFI_SUCCESS       Media state was read, and media is present or the
+                            timeout is zero.
+  @retval EFI_DEVICE_ERROR  Failed to create or use the timer event.
+  @retval EFI_TIMEOUT       The timeout expired before media became present.
+  @retval Others            Error returned by NetLibSnpGetMediaStatus().
+
+**/
+STATIC
+EFI_STATUS
+NetLibSnpWaitForMediaPresent (
+  IN  EFI_SIMPLE_NETWORK_PROTOCOL  *Snp,
+  IN  UINT64                       Timeout,
+  OUT BOOLEAN                      *MediaPresent
+  )
+{
+  EFI_STATUS  Status;
+  EFI_STATUS  TimerStatus;
+  EFI_EVENT   Timer;
+  INT64       TimeRemaining;
+
+  Status = NetLibSnpGetMediaStatus (Snp, MediaPresent);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (*MediaPresent || (Timeout == 0)) {
+    return EFI_SUCCESS;
+  }
+
+  Timer         = NULL;
+  TimeRemaining = (INT64)MIN (Timeout, MAX_INT64);
+  Status        = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Timer);
+  if (EFI_ERROR (Status)) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  do {
+    Status = gBS->SetTimer (
+                    Timer,
+                    TimerRelative,
+                    MEDIA_STATE_DETECT_TIME_INTERVAL
+                    );
+    if (EFI_ERROR (Status)) {
+      gBS->CloseEvent (Timer);
+      return EFI_DEVICE_ERROR;
+    }
+
+    do {
+      TimerStatus = gBS->CheckEvent (Timer);
+      if (!EFI_ERROR (TimerStatus)) {
+        TimeRemaining -= MEDIA_STATE_DETECT_TIME_INTERVAL;
+        Status         = NetLibSnpGetMediaStatus (Snp, MediaPresent);
+        if (EFI_ERROR (Status)) {
+          gBS->CloseEvent (Timer);
+          return Status;
+        }
+
+        if (*MediaPresent) {
+          gBS->CloseEvent (Timer);
+          return EFI_SUCCESS;
+        }
+      }
+    } while (TimerStatus == EFI_NOT_READY);
+  } while (TimeRemaining >= MEDIA_STATE_DETECT_TIME_INTERVAL);
+
+  *MediaPresent = FALSE;
+  gBS->CloseEvent (Timer);
+
+  return EFI_TIMEOUT;
+}
+
+/**
+  Detect media status for a network device using SNP with timeout support.
 
   If MediaPresent is NULL, then ASSERT().
 
@@ -2448,42 +2570,45 @@ NetLibGetMacString (
   present, it return directly; if media not present, it will stop SNP and then
   restart SNP to get the latest media status, this give chance to get the correct
   media status for old UNDI driver which doesn't support reporting media status
-  from GET_STATUS command.
-  Note: there will be two limitations for current algorithm:
-  1) for UNDI with this capability, in case of cable is not attached, there will
-     be an redundant Stop/Start() process;
-  2) for UNDI without this capability, in case that network cable is attached when
-     Snp->Initialize() is invoked while network cable is unattached later,
-     NetLibDetectMedia() will report MediaPresent as TRUE, causing upper layer
-     apps to wait for timeout time.
+  from GET_STATUS command. After SNP is initialized, it polls Snp->GetStatus()
+  for up to Timeout to allow media to become present.
+
+  Note: If the UNDI supports cable detection only during Initialize(), polling
+  cannot detect a link change. MediaPresent keeps its value from Initialize().
 
   @param[in]   ServiceHandle    The handle where network service binding protocols are
                                 installed on.
+  @param[in]   Timeout          The maximum number of 100ns units to wait for media to
+                                become present after SNP is initialized. Zero value
+                                means detect once and return immediately.
   @param[out]  MediaPresent     The pointer to store the media status.
 
   @retval EFI_SUCCESS           Media detection success.
   @retval EFI_INVALID_PARAMETER ServiceHandle is not valid network device handle.
   @retval EFI_UNSUPPORTED       Network device does not support media detection.
   @retval EFI_DEVICE_ERROR      SNP is in unknown state.
+  @retval EFI_TIMEOUT           The timeout expired before media became present.
 
 **/
+STATIC
 EFI_STATUS
-EFIAPI
-NetLibDetectMedia (
+NetLibDetectSnpMediaWithTimeoutInternal (
   IN  EFI_HANDLE  ServiceHandle,
+  IN  UINT64      Timeout,
   OUT BOOLEAN     *MediaPresent
   )
 {
   EFI_STATUS                   Status;
   EFI_HANDLE                   SnpHandle;
   EFI_SIMPLE_NETWORK_PROTOCOL  *Snp;
-  UINT32                       InterruptStatus;
+  BOOLEAN                      CurrentMediaPresent;
   UINT32                       OldState;
   EFI_MAC_ADDRESS              *MCastFilter;
   UINT32                       MCastFilterCount;
   UINT32                       EnableFilterBits;
   UINT32                       DisableFilterBits;
   BOOLEAN                      ResetMCastFilters;
+  EFI_STATUS                   WaitStatus;
 
   ASSERT (MediaPresent != NULL);
 
@@ -2506,12 +2631,12 @@ NetLibDetectMedia (
   //
   // Invoke Snp->GetStatus() to refresh MediaPresent field in SNP mode data
   //
-  Status = Snp->GetStatus (Snp, &InterruptStatus, NULL);
+  Status = NetLibSnpGetMediaStatus (Snp, &CurrentMediaPresent);
   if (EFI_ERROR (Status)) {
     return Status;
   }
 
-  if (Snp->Mode->MediaPresent) {
+  if (CurrentMediaPresent) {
     //
     // Media is present, return directly
     //
@@ -2583,9 +2708,9 @@ NetLibDetectMedia (
     }
 
     //
-    // Here we get the correct media status
+    // Here we get the correct media status, waiting for media if requested
     //
-    *MediaPresent = Snp->Mode->MediaPresent;
+    WaitStatus = NetLibSnpWaitForMediaPresent (Snp, Timeout, MediaPresent);
 
     //
     // Restore SNP receive filter settings
@@ -2603,7 +2728,11 @@ NetLibDetectMedia (
       FreePool (MCastFilter);
     }
 
-    return Status;
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    return WaitStatus;
   }
 
   //
@@ -2629,14 +2758,16 @@ NetLibDetectMedia (
   }
 
   //
-  // Here we get the correct media status
+  // Here we get the correct media status, waiting for media if requested
   //
-  *MediaPresent = Snp->Mode->MediaPresent;
+  WaitStatus = NetLibSnpWaitForMediaPresent (Snp, Timeout, MediaPresent);
 
   //
   // Shut down the simple network
   //
   Snp->Shutdown (Snp);
+
+  Status = WaitStatus;
 
 Exit:
   if (OldState == EfiSimpleNetworkStopped) {
@@ -2654,28 +2785,158 @@ Exit:
 }
 
 /**
+  Detect media status for specified network device.
+
+  If MediaPresent is NULL, then ASSERT().
+
+  The underlying UNDI driver may or may not support reporting media status from
+  GET_STATUS command (PXE_STATFLAGS_GET_STATUS_NO_MEDIA_SUPPORTED). This routine
+  will try to invoke Snp->GetStatus() to get the media status: if media already
+  present, it return directly; if media not present, it will stop SNP and then
+  restart SNP to get the latest media status, this give chance to get the correct
+  media status for old UNDI driver which doesn't support reporting media status
+  from GET_STATUS command.
+  Note: there will be two limitations for current algorithm:
+  1) for UNDI with this capability, in case of cable is not attached, there will
+     be an redundant Stop/Start() process;
+  2) for UNDI without this capability, in case that network cable is attached when
+     Snp->Initialize() is invoked while network cable is unattached later,
+     NetLibDetectMedia() will report MediaPresent as TRUE, causing upper layer
+     apps to wait for timeout time.
+
+  @param[in]   ServiceHandle    The handle where network service binding protocols are
+                                installed on.
+  @param[out]  MediaPresent     The pointer to store the media status.
+
+  @retval EFI_SUCCESS           Media detection success.
+  @retval EFI_INVALID_PARAMETER ServiceHandle is not valid network device handle.
+  @retval EFI_UNSUPPORTED       Network device does not support media detection.
+  @retval EFI_DEVICE_ERROR      SNP is in unknown state.
+
+**/
+EFI_STATUS
+EFIAPI
+NetLibDetectMedia (
+  IN  EFI_HANDLE  ServiceHandle,
+  OUT BOOLEAN     *MediaPresent
+  )
+{
+  return NetLibDetectSnpMediaWithTimeoutInternal (ServiceHandle, 0, MediaPresent);
+}
+
+/**
+  Detect media state for a network device through SNP with timeout and retry.
+
+  This helper calls NetLibDetectSnpMediaWithTimeoutInternal() at TPL_CALLBACK
+  with the provided timeout, up to AttemptCount times.
+
+  @param[in]  ServiceHandle  The handle where network service binding protocols are
+                             installed on.
+  @param[in]  Timeout        The maximum number of 100ns units to wait in each
+                             attempt. Zero value means detect once and return
+                             immediately.
+  @param[in]  AttemptCount   The number of detection attempts.
+  @param[out] MediaState     The pointer to receive the detected media state.
+                             On success it is EFI_SUCCESS when media is present
+                             or EFI_NO_MEDIA when it is not. On failure it is
+                             EFI_NOT_READY.
+
+  @retval EFI_SUCCESS           Media state was detected.
+  @retval EFI_INVALID_PARAMETER ServiceHandle is not valid network device handle or
+                                MediaState pointer is NULL.
+  @retval EFI_UNSUPPORTED       Network device does not support media detection.
+  @retval EFI_TIMEOUT           The timeout expired before media became present.
+  @retval Others                An error returned by
+                                NetLibDetectSnpMediaWithTimeoutInternal().
+
+**/
+STATIC
+EFI_STATUS
+NetLibDetectSnpMediaWithRetry (
+  IN  EFI_HANDLE  ServiceHandle,
+  IN  UINT64      Timeout,
+  IN  UINTN       AttemptCount,
+  OUT EFI_STATUS  *MediaState
+  )
+{
+  EFI_STATUS  Status;
+  BOOLEAN     MediaPresent;
+  EFI_TPL     OldTpl;
+  UINTN       Attempt;
+
+  if (MediaState == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status       = EFI_TIMEOUT;
+  MediaPresent = FALSE;
+
+  for (Attempt = 0; Attempt < AttemptCount; Attempt++) {
+    OldTpl = gBS->RaiseTPL (TPL_CALLBACK);
+    Status = NetLibDetectSnpMediaWithTimeoutInternal (ServiceHandle, Timeout, &MediaPresent);
+    gBS->RestoreTPL (OldTpl);
+    if (!EFI_ERROR (Status)) {
+      *MediaState = MediaPresent ? EFI_SUCCESS : EFI_NO_MEDIA;
+      return EFI_SUCCESS;
+    }
+
+    *MediaState = EFI_NOT_READY;
+  }
+
+  return Status;
+}
+
+/**
+  Apply the workaround for network devices that cannot report media state.
+
+  Neither AIP nor SNP can report media state, so media is assumed to be present
+  to allow callers to try network access.
+
+  @param[out] MediaState  The pointer to receive the media state.
+
+**/
+STATIC
+VOID
+NetLibApplySnpMediaDetectWorkaround (
+  OUT EFI_STATUS  *MediaState
+  )
+{
+  *MediaState = EFI_SUCCESS;
+
+  DEBUG ((DEBUG_WARN, "NetLib: AIP and SNP cannot report media state. Assuming media is present.\n"));
+}
+
+/**
 
   Detect media state for a network device. This routine will wait for a period of time at
   a specified checking interval when a certain network is under connecting until connection
-  process finishs or timeout. If Aip protocol is supported by low layer drivers, three kinds
+  process finishes or times out. If Aip protocol is supported by low layer drivers, three kinds
   of media states can be detected: EFI_SUCCESS, EFI_NOT_READY and EFI_NO_MEDIA, represents
   connected state, connecting state and no media state respectively. When function detects
   the current state is EFI_NOT_READY, it will loop to wait for next time's check until state
-  turns to be EFI_SUCCESS or EFI_NO_MEDIA. If Aip protocol is not supported, function will
-  call NetLibDetectMedia() and return state directly.
+  turns to be EFI_SUCCESS or EFI_NO_MEDIA. If AIP is unavailable or its media-state query
+  fails, fall back to SNP and poll for media to become present for up to
+  the smaller of Timeout and SNP_MEDIA_DETECT_WAITING_TIME, with
+  SNP_MEDIA_DETECT_ATTEMPTS attempts.
 
   @param[in]   ServiceHandle    The handle where network service binding protocols are
                                 installed on.
   @param[in]   Timeout          The maximum number of 100ns units to wait when network
                                 is connecting. Zero value means detect once and return
-                                immediately.
+                                immediately. The SNP fallback waits for the smaller of
+                                Timeout and SNP_MEDIA_DETECT_WAITING_TIME.
   @param[out]  MediaState       The pointer to the detected media state.
 
   @retval EFI_SUCCESS           Media detection success.
   @retval EFI_INVALID_PARAMETER ServiceHandle is not a valid network device handle or
-                                MediaState pointer is NULL.
+                                MediaState pointer is NULL. When returned because no SNP
+                                handle is found, *MediaState is set to EFI_NO_MEDIA.
+  @retval EFI_UNSUPPORTED       Media detection is not supported. *MediaState is set to
+                                EFI_SUCCESS so that callers can try network access.
   @retval EFI_DEVICE_ERROR      A device error occurred.
-  @retval EFI_TIMEOUT           Network is connecting but timeout.
+  @retval EFI_TIMEOUT           Network is connecting but timeout, or the SNP fallback
+                                timed out waiting for media. *MediaState is
+                                EFI_NOT_READY.
 
 **/
 EFI_STATUS
@@ -2691,7 +2952,6 @@ NetLibDetectMediaWaitTimeout (
   EFI_SIMPLE_NETWORK_PROTOCOL       *Snp;
   EFI_ADAPTER_INFORMATION_PROTOCOL  *Aip;
   EFI_ADAPTER_INFO_MEDIA_STATE      *MediaInfo;
-  BOOLEAN                           MediaPresent;
   UINTN                             DataSize;
   EFI_STATUS                        TimerStatus;
   EFI_EVENT                         Timer;
@@ -2701,7 +2961,7 @@ NetLibDetectMediaWaitTimeout (
     return EFI_INVALID_PARAMETER;
   }
 
-  *MediaState = EFI_SUCCESS;
+  *MediaState = EFI_NOT_READY;
   MediaInfo   = NULL;
 
   //
@@ -2710,6 +2970,7 @@ NetLibDetectMediaWaitTimeout (
   Snp       = NULL;
   SnpHandle = NetLibGetSnpHandle (ServiceHandle, &Snp);
   if (SnpHandle == NULL) {
+    *MediaState = EFI_NO_MEDIA;
     return EFI_INVALID_PARAMETER;
   }
 
@@ -2719,20 +2980,7 @@ NetLibDetectMediaWaitTimeout (
                   (VOID *)&Aip
                   );
   if (EFI_ERROR (Status)) {
-    MediaPresent = TRUE;
-    Status       = NetLibDetectMedia (ServiceHandle, &MediaPresent);
-    if (!EFI_ERROR (Status)) {
-      if (MediaPresent) {
-        *MediaState = EFI_SUCCESS;
-      } else {
-        *MediaState = EFI_NO_MEDIA;
-      }
-    }
-
-    //
-    // NetLibDetectMedia doesn't support EFI_NOT_READY status, return now!
-    //
-    return Status;
+    goto SnpFallback;
   }
 
   Status = Aip->GetInformation (
@@ -2741,35 +2989,14 @@ NetLibDetectMediaWaitTimeout (
                   (VOID **)&MediaInfo,
                   &DataSize
                   );
-  if (!EFI_ERROR (Status)) {
-    *MediaState = MediaInfo->MediaState;
-    FreePool (MediaInfo);
-    if ((*MediaState != EFI_NOT_READY) || (Timeout < MEDIA_STATE_DETECT_TIME_INTERVAL)) {
-      return EFI_SUCCESS;
-    }
-  } else {
-    if (MediaInfo != NULL) {
-      FreePool (MediaInfo);
-    }
+  if (EFI_ERROR (Status)) {
+    goto SnpFallback;
+  }
 
-    if (Status == EFI_UNSUPPORTED) {
-      //
-      // If gEfiAdapterInfoMediaStateGuid is not supported, call NetLibDetectMedia to get media state!
-      //
-      MediaPresent = TRUE;
-      Status       = NetLibDetectMedia (ServiceHandle, &MediaPresent);
-      if (!EFI_ERROR (Status)) {
-        if (MediaPresent) {
-          *MediaState = EFI_SUCCESS;
-        } else {
-          *MediaState = EFI_NO_MEDIA;
-        }
-      }
-
-      return Status;
-    }
-
-    return Status;
+  *MediaState = MediaInfo->MediaState;
+  FreePool (MediaInfo);
+  if ((*MediaState != EFI_NOT_READY) || (Timeout < MEDIA_STATE_DETECT_TIME_INTERVAL)) {
+    return EFI_SUCCESS;
   }
 
   //
@@ -2798,23 +3025,20 @@ NetLibDetectMediaWaitTimeout (
       TimerStatus = gBS->CheckEvent (Timer);
       if (!EFI_ERROR (TimerStatus)) {
         TimeRemained -= MEDIA_STATE_DETECT_TIME_INTERVAL;
+        MediaInfo     = NULL;
         Status        = Aip->GetInformation (
                                Aip,
                                &gEfiAdapterInfoMediaStateGuid,
                                (VOID **)&MediaInfo,
                                &DataSize
                                );
-        if (!EFI_ERROR (Status)) {
-          *MediaState = MediaInfo->MediaState;
-          FreePool (MediaInfo);
-        } else {
-          if (MediaInfo != NULL) {
-            FreePool (MediaInfo);
-          }
-
+        if (EFI_ERROR (Status)) {
           gBS->CloseEvent (Timer);
-          return Status;
+          goto SnpFallback;
         }
+
+        *MediaState = MediaInfo->MediaState;
+        FreePool (MediaInfo);
       }
     } while (TimerStatus == EFI_NOT_READY);
   } while (*MediaState == EFI_NOT_READY && TimeRemained >= MEDIA_STATE_DETECT_TIME_INTERVAL);
@@ -2825,6 +3049,23 @@ NetLibDetectMediaWaitTimeout (
   } else {
     return EFI_SUCCESS;
   }
+
+SnpFallback:
+  if (MediaInfo != NULL) {
+    FreePool (MediaInfo);
+  }
+
+  Status = NetLibDetectSnpMediaWithRetry (
+             ServiceHandle,
+             MIN (Timeout, SNP_MEDIA_DETECT_WAITING_TIME),
+             SNP_MEDIA_DETECT_ATTEMPTS,
+             MediaState
+             );
+  if (Status == EFI_UNSUPPORTED) {
+    NetLibApplySnpMediaDetectWorkaround (MediaState);
+  }
+
+  return Status;
 }
 
 /**

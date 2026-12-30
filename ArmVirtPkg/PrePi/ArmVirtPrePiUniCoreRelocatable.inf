@@ -1,6 +1,6 @@
 #/** @file
 #
-#  Copyright (c) 2011-2015, ARM Ltd. All rights reserved.<BR>
+#  Copyright (c) 2011-2023, Arm Limited. All rights reserved.<BR>
 #  Copyright (c) 2015, Linaro Ltd. All rights reserved.<BR>
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -19,14 +19,8 @@
   FdtParser.c
   PrePi.c
   PrePi.h
-
-[Sources.AArch64]
-  AArch64/ArchPrePi.c
-  AArch64/ModuleEntryPoint.S
-
-[Sources.ARM]
-  Arm/ArchPrePi.c
-  Arm/ModuleEntryPoint.S
+  ArchPrePi.c
+  ModuleEntryPoint.S
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -36,9 +30,12 @@
   ArmPlatformPkg/ArmPlatformPkg.dec
   ArmVirtPkg/ArmVirtPkg.dec
   OvmfPkg/OvmfPkg.dec
+  SecurityPkg/SecurityPkg.dec
 
 [LibraryClasses]
+  ArmCcaInitPeiLib
   BaseLib
+  BaseMemoryLib
   DebugLib
   FdtLib
   ArmLib
@@ -47,6 +44,7 @@
   SerialPortLib
   ExtractGuidedSectionLib
   PeCoffLib
+  PeilessSecMeasureLib
   PrePiLib
   MemoryAllocationLib
   HobLib
@@ -54,6 +52,7 @@
   PlatformPeiLib
   MemoryInitPeiLib
   CacheMaintenanceLib
+  StackCheckLib
 
 [Guids]
   gArmMpCoreInfoGuid
@@ -63,8 +62,6 @@
 
 [FixedPcd]
   gEfiMdeModulePkgTokenSpaceGuid.PcdFirmwareVersionString
-
-  gArmTokenSpaceGuid.PcdVFPEnabled
 
   gArmTokenSpaceGuid.PcdFdSize
   gArmTokenSpaceGuid.PcdFvSize

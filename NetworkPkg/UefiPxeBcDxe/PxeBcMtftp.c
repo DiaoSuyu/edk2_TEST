@@ -48,7 +48,11 @@ PxeBcMtftp6CheckPacket (
   EFI_PXE_BASE_CODE_CALLBACK_PROTOCOL  *Callback;
   EFI_STATUS                           Status;
 
-  Private  = (PXEBC_PRIVATE_DATA *)Token->Context;
+  Private = (PXEBC_PRIVATE_DATA *)Token->Context;
+  if (Private->Ip6Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Callback = Private->PxeBcCallback;
   Status   = EFI_SUCCESS;
 
@@ -131,7 +135,6 @@ PxeBcMtftp6GetFileSize (
   EFI_STATUS           Status;
 
   *BufferSize               = 0;
-  Status                    = EFI_DEVICE_ERROR;
   Mtftp6                    = Private->Mtftp6;
   Packet                    = NULL;
   Option                    = NULL;
@@ -139,6 +142,10 @@ PxeBcMtftp6GetFileSize (
   OptBufSize                = PXE_MTFTP_OPTBUF_MAXNUM_INDEX;
   OptCnt                    = 1;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
+
+  if (Private->Ip6Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
 
   Status = Mtftp6->Configure (Mtftp6, Config);
   if (EFI_ERROR (Status)) {
@@ -178,6 +185,11 @@ PxeBcMtftp6GetFileSize (
                      &PktLen,
                      &Packet
                      );
+  if (Private->Ip6Disconnected) {
+    Status = EFI_DEVICE_ERROR;
+    goto ON_ERROR;
+  }
+
   if (EFI_ERROR (Status)) {
     if (Status == EFI_TFTP_ERROR) {
       //
@@ -232,7 +244,9 @@ ON_ERROR:
     FreePool (Packet);
   }
 
-  Mtftp6->Configure (Mtftp6, NULL);
+  if (!Private->Ip6Disconnected) {
+    Mtftp6->Configure (Mtftp6, NULL);
+  }
 
   return Status;
 }
@@ -274,7 +288,10 @@ PxeBcMtftp6ReadFile (
   UINT8                WindowsizeBuf[10];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
+  if (Private->Ip6Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Mtftp6                    = Private->Mtftp6;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -324,7 +341,10 @@ PxeBcMtftp6ReadFile (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp6->Configure (Mtftp6, NULL);
+  // Do not access MTFTP after a surprise removal.
+  if (!Private->Ip6Disconnected) {
+    Mtftp6->Configure (Mtftp6, NULL);
+  }
 
   return Status;
 }
@@ -363,7 +383,10 @@ PxeBcMtftp6WriteFile (
   UINT8                OptBuf[128];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
+  if (Private->Ip6Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Mtftp6                    = Private->Mtftp6;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -391,6 +414,7 @@ PxeBcMtftp6WriteFile (
   Token.CheckPacket     = PxeBcMtftp6CheckPacket;
   Token.TimeoutCallback = NULL;
   Token.PacketNeeded    = NULL;
+  Token.Context         = Private;
 
   Status = Mtftp6->WriteFile (Mtftp6, &Token);
   //
@@ -398,7 +422,10 @@ PxeBcMtftp6WriteFile (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp6->Configure (Mtftp6, NULL);
+  // Do not access MTFTP after a surprise removal.
+  if (!Private->Ip6Disconnected) {
+    Mtftp6->Configure (Mtftp6, NULL);
+  }
 
   return Status;
 }
@@ -440,7 +467,6 @@ PxeBcMtftp6ReadDirectory (
   UINT8                WindowsizeBuf[10];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
   Mtftp6                    = Private->Mtftp6;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -490,7 +516,9 @@ PxeBcMtftp6ReadDirectory (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp6->Configure (Mtftp6, NULL);
+  if (!Private->Ip6Disconnected) {
+    Mtftp6->Configure (Mtftp6, NULL);
+  }
 
   return Status;
 }
@@ -526,7 +554,12 @@ PxeBcMtftp4CheckPacket (
   EFI_PXE_BASE_CODE_CALLBACK_PROTOCOL  *Callback;
   EFI_STATUS                           Status;
 
-  Private  = (PXEBC_PRIVATE_DATA *)Token->Context;
+  Private = (PXEBC_PRIVATE_DATA *)Token->Context;
+
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Callback = Private->PxeBcCallback;
   Status   = EFI_SUCCESS;
 
@@ -608,8 +641,11 @@ PxeBcMtftp4GetFileSize (
   UINT32               OptCnt;
   EFI_STATUS           Status;
 
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   *BufferSize               = 0;
-  Status                    = EFI_DEVICE_ERROR;
   Mtftp4                    = Private->Mtftp4;
   Packet                    = NULL;
   Option                    = NULL;
@@ -656,6 +692,11 @@ PxeBcMtftp4GetFileSize (
                      &PktLen,
                      &Packet
                      );
+  if (Private->Ip4Disconnected) {
+    Status = EFI_DEVICE_ERROR;
+    goto ON_ERROR;
+  }
+
   if (EFI_ERROR (Status)) {
     if (Status == EFI_TFTP_ERROR) {
       //
@@ -710,7 +751,9 @@ ON_ERROR:
     FreePool (Packet);
   }
 
-  Mtftp4->Configure (Mtftp4, NULL);
+  if (!Private->Ip4Disconnected) {
+    Mtftp4->Configure (Mtftp4, NULL);
+  }
 
   return Status;
 }
@@ -752,7 +795,10 @@ PxeBcMtftp4ReadFile (
   UINT8                WindowsizeBuf[10];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Mtftp4                    = Private->Mtftp4;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -802,7 +848,10 @@ PxeBcMtftp4ReadFile (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp4->Configure (Mtftp4, NULL);
+  // Do not access MTFTP after a surprise removal.
+  if (!Private->Ip4Disconnected) {
+    Mtftp4->Configure (Mtftp4, NULL);
+  }
 
   return Status;
 }
@@ -841,7 +890,10 @@ PxeBcMtftp4WriteFile (
   UINT8                OptBuf[128];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Mtftp4                    = Private->Mtftp4;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -869,6 +921,7 @@ PxeBcMtftp4WriteFile (
   Token.CheckPacket     = PxeBcMtftp4CheckPacket;
   Token.TimeoutCallback = NULL;
   Token.PacketNeeded    = NULL;
+  Token.Context         = Private;
 
   Status = Mtftp4->WriteFile (Mtftp4, &Token);
   //
@@ -876,7 +929,10 @@ PxeBcMtftp4WriteFile (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp4->Configure (Mtftp4, NULL);
+  // Do not access MTFTP after a surprise removal.
+  if (!Private->Ip4Disconnected) {
+    Mtftp4->Configure (Mtftp4, NULL);
+  }
 
   return Status;
 }
@@ -918,7 +974,10 @@ PxeBcMtftp4ReadDirectory (
   UINT8                WindowsizeBuf[10];
   EFI_STATUS           Status;
 
-  Status                    = EFI_DEVICE_ERROR;
+  if (Private->Ip4Disconnected) {
+    return EFI_DEVICE_ERROR;
+  }
+
   Mtftp4                    = Private->Mtftp4;
   OptCnt                    = 0;
   Config->InitialServerPort = PXEBC_BS_DOWNLOAD_PORT;
@@ -968,7 +1027,9 @@ PxeBcMtftp4ReadDirectory (
   //
   *BufferSize = Token.BufferSize;
 
-  Mtftp4->Configure (Mtftp4, NULL);
+  if (!Private->Ip4Disconnected) {
+    Mtftp4->Configure (Mtftp4, NULL);
+  }
 
   return Status;
 }
@@ -1134,7 +1195,7 @@ PxeBcTftpWriteFile (
   @param[in]       WindowSize     Pointer to required window size.
   @param[in]       BufferPtr      Pointer to buffer.
   @param[in, out]  BufferSize     Pointer to buffer size.
-  @param[in]       DontUseBuffer  Indicatse whether to use a receive buffer.
+  @param[in]       DontUseBuffer  Indicates whether to use a receive buffer.
 
   @retval EFI_SUCCESS        Successfully obtained the data from the file included in the directory.
   @retval EFI_DEVICE_ERROR   The network device encountered an error during this operation.

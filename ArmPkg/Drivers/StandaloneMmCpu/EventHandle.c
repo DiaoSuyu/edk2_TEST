@@ -39,7 +39,8 @@ MmFoundationEntryRegister (
 // maintained in single global variable because StandaloneMm is UP-migratable
 // (which means it cannot run concurrently)
 //
-EFI_MM_COMMUNICATE_HEADER  *gGuidedEventContext = NULL;
+EFI_MM_COMMUNICATE_HEADER  *mGuidedEventContext    = NULL;
+UINT64                     mGuidedEventContextSize = 0;
 
 EFI_MM_CONFIGURATION_PROTOCOL  mMmConfig = {
   0,
@@ -50,13 +51,14 @@ EDKII_PI_MM_CPU_DRIVER_EP_PROTOCOL  mPiMmCpuDriverEpProtocol = {
   PiMmStandaloneMmCpuDriverEntry
 };
 
-STATIC EFI_MM_ENTRY_POINT  mMmEntryPoint = NULL;
+STATIC EFI_MM_ENTRY_POINT            mMmEntryPoint      = NULL;
+STATIC CONST ARM_MM_HANDLER_CONTEXT  *mMmHandlerContext = NULL;
 
 /**
   The PI Standalone MM entry point for the CPU driver.
 
-  @param  [in] EventId            The event Id.
-  @param  [in] CommBufferAddr     Address of the communication buffer.
+  @param  [in] MmHandlerContext     Arm specific Mm handler context.
+  @param  [in] CommBufferAddr       Address of the communication buffer.
 
   @retval   EFI_SUCCESS             Success.
   @retval   EFI_INVALID_PARAMETER   A parameter was invalid.
@@ -66,20 +68,20 @@ STATIC EFI_MM_ENTRY_POINT  mMmEntryPoint = NULL;
 **/
 EFI_STATUS
 PiMmStandaloneMmCpuDriverEntry (
-  IN UINTN  EventId,
-  IN UINTN  CommBufferAddr
+  IN CONST ARM_MM_HANDLER_CONTEXT  *MmHandlerContext,
+  IN UINTN                         CommBufferAddr
   )
 {
   EFI_MM_ENTRY_CONTEXT  MmEntryPointContext;
-  EFI_STATUS            Status;
   UINTN                 CommBufferSize;
 
-  DEBUG ((DEBUG_INFO, "Received event - 0x%x\n", EventId));
+  if (mGuidedEventContext == NULL) {
+    ASSERT (0);
+    return EFI_NOT_STARTED;
+  }
 
-  Status = EFI_SUCCESS;
-
-  // Perform parameter validation of NsCommBufferAddr
-  if (CommBufferAddr == (UINTN)NULL) {
+  // Perform parameter validation.
+  if ((MmHandlerContext == NULL) || (CommBufferAddr == (UINTN)NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -89,24 +91,24 @@ PiMmStandaloneMmCpuDriverEntry (
   }
 
   // Find out the size of the buffer passed
-  CommBufferSize = ((EFI_MM_COMMUNICATE_HEADER *)CommBufferAddr)->MessageLength +
-                   sizeof (EFI_MM_COMMUNICATE_HEADER);
+  if (CompareGuid (
+        &((EFI_MM_COMMUNICATE_HEADER *)CommBufferAddr)->HeaderGuid,
+        &gEfiMmCommunicateHeaderV3Guid
+        ))
+  {
+    // This is a v3 header
+    CommBufferSize = ((EFI_MM_COMMUNICATE_HEADER_V3 *)CommBufferAddr)->BufferSize;
+  } else {
+    // This is a v1 header
+    // Find out the size of the buffer passed
+    CommBufferSize = ((EFI_MM_COMMUNICATE_HEADER *)CommBufferAddr)->MessageLength +
+                     OFFSET_OF (EFI_MM_COMMUNICATE_HEADER, Data);
+  }
 
   // Now that the secure world can see the normal world buffer, allocate
   // memory to copy the communication buffer to the secure world.
-  Status = mMmst->MmAllocatePool (
-                    EfiRuntimeServicesData,
-                    CommBufferSize,
-                    (VOID **)&gGuidedEventContext
-                    );
-
-  if (EFI_ERROR (Status)) {
-    gGuidedEventContext = NULL;
-    DEBUG ((DEBUG_ERROR, "Mem alloc failed - 0x%x\n", EventId));
-    return Status;
-  }
-
-  CopyMem (gGuidedEventContext, (CONST VOID *)CommBufferAddr, CommBufferSize);
+  CopyMem (mGuidedEventContext, (CONST VOID *)CommBufferAddr, CommBufferSize);
+  mMmHandlerContext = MmHandlerContext;
 
   ZeroMem (&MmEntryPointContext, sizeof (EFI_MM_ENTRY_CONTEXT));
 
@@ -124,13 +126,12 @@ PiMmStandaloneMmCpuDriverEntry (
   mMmEntryPoint (&MmEntryPointContext);
 
   // Free the memory allocation done earlier and reset the per-cpu context
-  CopyMem ((VOID *)CommBufferAddr, (CONST VOID *)gGuidedEventContext, CommBufferSize);
+  CopyMem ((VOID *)CommBufferAddr, (CONST VOID *)mGuidedEventContext, CommBufferSize);
+  ZeroMem (mGuidedEventContext, mGuidedEventContextSize);
 
-  Status = mMmst->MmFreePool ((VOID *)gGuidedEventContext);
-  ASSERT_EFI_ERROR (Status);
-  gGuidedEventContext = NULL;
+  mMmHandlerContext = NULL;
 
-  return Status;
+  return EFI_SUCCESS;
 }
 
 /**
@@ -178,29 +179,51 @@ PiMmCpuTpFwRootMmiHandler (
   IN OUT UINTN       *CommBufferSize  OPTIONAL
   )
 {
-  EFI_STATUS  Status;
+  EFI_STATUS                    Status;
+  EFI_MM_COMMUNICATE_HEADER_V3  *GuidedEventContextV3;
 
   ASSERT (Context == NULL);
   ASSERT (CommBuffer == NULL);
   ASSERT (CommBufferSize == NULL);
 
-  if (gGuidedEventContext == NULL) {
+  if (mGuidedEventContext == NULL) {
     return EFI_NOT_FOUND;
   }
 
-  DEBUG ((
-    DEBUG_INFO,
-    "CommBuffer - 0x%x, CommBufferSize - 0x%x\n",
-    gGuidedEventContext,
-    gGuidedEventContext->MessageLength
-    ));
+  if (CompareGuid (
+        &mGuidedEventContext->HeaderGuid,
+        &gEfiMmCommunicateHeaderV3Guid
+        ))
+  {
+    GuidedEventContextV3 = (EFI_MM_COMMUNICATE_HEADER_V3 *)mGuidedEventContext;
+    DEBUG ((
+      DEBUG_INFO,
+      "CommBuffer - 0x%x, CommBufferSize - 0x%llx, MessageSize - 0x%llx\n",
+      GuidedEventContextV3,
+      GuidedEventContextV3->BufferSize,
+      GuidedEventContextV3->MessageSize
+      ));
 
-  Status = mMmst->MmiManage (
-                    &gGuidedEventContext->HeaderGuid,
-                    NULL,
-                    gGuidedEventContext->Data,
-                    &gGuidedEventContext->MessageLength
-                    );
+    Status = mMmst->MmiManage (
+                      &GuidedEventContextV3->MessageGuid,
+                      mMmHandlerContext,
+                      GuidedEventContextV3->MessageData,
+                      (UINTN *)(&GuidedEventContextV3->MessageSize)
+                      );
+  } else {
+    DEBUG ((
+      DEBUG_INFO,
+      "CommBuffer - 0x%x, CommBufferSize - 0x%x\n",
+      mGuidedEventContext,
+      mGuidedEventContext->MessageLength
+      ));
+    Status = mMmst->MmiManage (
+                      &mGuidedEventContext->HeaderGuid,
+                      mMmHandlerContext,
+                      mGuidedEventContext->Data,
+                      (UINTN *)(&mGuidedEventContext->MessageLength)
+                      );
+  }
 
   if (Status != EFI_SUCCESS) {
     DEBUG ((DEBUG_WARN, "Unable to manage Guided Event - %d\n", Status));

@@ -26,9 +26,11 @@
   DebugLib
   ArmSmcLib
   ArmFfaLib
+  MemoryAllocationLib
   PeimEntryPoint
   PeiServicesLib
   HobLib
+  SafeIntLib
 
 [Pcd]
   gArmTokenSpaceGuid.PcdMmBufferBase
@@ -37,8 +39,12 @@
 [Protocols]
   gEfiMmCommunication2ProtocolGuid
 
+[Guids]
+  gEfiMmCommunicateHeaderV3Guid
+
 [Ppis]
   gEfiPeiMmCommunicationPpiGuid     ## PRODUCES
+  gEfiPeiMmCommunication3PpiGuid    ## PRODUCES
 
 [Depex]
   TRUE

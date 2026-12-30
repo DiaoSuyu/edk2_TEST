@@ -5,8 +5,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_IP4_IGMP_H__
-#define __EFI_IP4_IGMP_H__
+#pragma once
 
 //
 // IGMP message type
@@ -16,8 +15,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #define IGMP_V2_MEMBERSHIP_REPORT  0x16
 #define IGMP_LEAVE_GROUP           0x17
 
-#define IGMP_V1ROUTER_PRESENT     400
-#define IGMP_UNSOLICIATED_REPORT  10
+#define IGMP_V1ROUTER_PRESENT    400
+#define IGMP_UNSOLICITED_REPORT  10
 
 #pragma pack(1)
 typedef struct {
@@ -198,5 +197,3 @@ Ip4FindGroup (
   IN IGMP_SERVICE_DATA  *IgmpCtrl,
   IN IP4_ADDR           Address
   );
-
-#endif

@@ -5,12 +5,16 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <Library/FdtLib.h>
 #include "FdtHwInfoParser.h"
 #include "Arm/BootArch/ArmBootArchParser.h"
 #include "Arm/GenericTimer/ArmGenericTimerParser.h"
 #include "Arm/Gic/ArmGicDispatcher.h"
+#include "Topology/TopologyParser.h"
 #include "Pci/PciConfigSpaceParser.h"
 #include "Serial/SerialPortParser.h"
+#include "Arm/Iort/RootComplexParser.h"
+#include "Arm/Iort/SmmuV3Parser.h"
 
 /** Ordered table of parsers/dispatchers.
 
@@ -21,16 +25,19 @@
   This can also be a dispatcher. I.e. a function that not parsing a
   Device Tree but calling other parsers.
 */
-STATIC CONST FDT_HW_INFO_PARSER_FUNC  HwInfoParserTable[] = {
+STATIC CONST FDT_HW_INFO_PARSER_FUNC  mHwInfoParserTable[] = {
   ArmBootArchInfoParser,
   ArmGenericTimerInfoParser,
   ArmGicDispatcher,
+  TopologyInfoParser, // Must be after GIC parsers, cf EFdtHwInfoGicCObject.
   PciConfigInfoParser,
-  SerialPortDispatcher
+  SerialPortDispatcher,
+  ArmPciRootComplexParser,
+  ArmSmmuV3Parser
 };
 
 /** Main dispatcher: sequentially call the parsers/dispatchers
-    of the HwInfoParserTable.
+    of the mHwInfoParserTable.
 
   A parser parses a Device Tree to populate a specific CmObj type. None,
   one or many CmObj can be created by the parser.
@@ -59,16 +66,13 @@ ArchFdtHwInfoMainDispatcher (
   EFI_STATUS  Status;
   UINT32      Index;
 
-  if (fdt_check_header (FdtParserHandle->Fdt) < 0) {
+  if (FdtCheckHeader (FdtParserHandle->Fdt) < 0) {
     ASSERT (0);
     return EFI_INVALID_PARAMETER;
   }
 
-  for (Index = 0; Index < ARRAY_SIZE (HwInfoParserTable); Index++) {
-    Status = HwInfoParserTable[Index](
-                                      FdtParserHandle,
-                                      FdtBranch
-                                      );
+  for (Index = 0; Index < ARRAY_SIZE (mHwInfoParserTable); Index++) {
+    Status = mHwInfoParserTable[Index](FdtParserHandle, FdtBranch);
     if (EFI_ERROR (Status)  &&
         (Status != EFI_NOT_FOUND))
     {

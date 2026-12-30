@@ -3,6 +3,7 @@
 
 Copyright (c) 2017, Intel Corporation. All rights reserved.<BR>
 Copyright (c) Microsoft Corporation.
+(c) Copyright 2026 HP Development Company, L.P.
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
@@ -111,25 +112,6 @@ GLOBAL_REMOVE_IF_UNREFERENCED SMI_HANDLER_PROFILE_PROTOCOL  mSmiHandlerProfile =
   SmiHandlerProfileRegisterHandler,
   SmiHandlerProfileUnregisterHandler,
 };
-
-/**
-  This function dump raw data.
-
-  @param  Data  raw data
-  @param  Size  raw data size
-**/
-VOID
-InternalDumpData (
-  IN UINT8  *Data,
-  IN UINTN  Size
-  )
-{
-  UINTN  Index;
-
-  for (Index = 0; Index < Size; Index++) {
-    DEBUG ((DEBUG_INFO, "%02x ", (UINTN)Data[Index]));
-  }
-}
 
 /**
   Get GUID name for an image.
@@ -344,7 +326,9 @@ GetSmmLoadedImage (
 
     if (RealImageBase != 0) {
       PdbString = PeCoffLoaderGetPdbPointer ((VOID *)(UINTN)RealImageBase);
-      DEBUG ((DEBUG_INFO, "       pdb - %a\n", PdbString));
+      if (PdbString != NULL) {
+        DEBUG ((DEBUG_INFO, "       pdb - %a\n", PdbString));
+      }
     } else {
       PdbString = NULL;
     }
@@ -401,9 +385,7 @@ DumpSmiChildContext (
       FreePool (Str);
     }
   } else {
-    DEBUG ((DEBUG_INFO, "  Context - "));
-    InternalDumpData (Context, ContextSize);
-    DEBUG ((DEBUG_INFO, "\n"));
+    DUMP_HEX (DEBUG_INFO, 0, Context, ContextSize, "  Context - ");
   }
 }
 
@@ -432,7 +414,7 @@ DumpSmiHandlerOnSmiEntry (
       DEBUG ((DEBUG_INFO, " Module - %g", &ImageStruct->FileGuid));
     }
 
-    if ((ImageStruct != NULL) && (ImageStruct->PdbString[0] != 0)) {
+    if ((ImageStruct != NULL) && (ImageStruct->PdbString != NULL) && (ImageStruct->PdbString[0] != '\0')) {
       DEBUG ((DEBUG_INFO, " (Pdb - %a)", ImageStruct->PdbString));
     }
 

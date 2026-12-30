@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef DYNAMIC_TABLE_MANAGER_DXE_H_
-#define DYNAMIC_TABLE_MANAGER_DXE_H_
+#pragma once
 
 #include <AcpiTableGenerator.h>
 
@@ -23,6 +22,14 @@
 
 /// The FADT table must be placed at index 0 in mAcpiVerifyTables.
 #define ACPI_TABLE_VERIFY_FADT  0
+
+/** ACPI Table generation event handle.
+*/
+extern EFI_EVENT  mAcpiEvent;
+
+/** SMBIOS Table generation event handle.
+*/
+extern EFI_EVENT  mSmbiosEvent;
 
 ///
 /// Private data structure to verify the presence of mandatory
@@ -60,4 +67,48 @@ GetAcpiTablePresenceInfo (
   OUT INT32                     *FadtIndex
   );
 
-#endif // DYNAMIC_TABLE_MANAGER_DXE_H_
+/** ACPI table Protocol ready event handler.
+
+  This event notification indicates that the ACPI protocol is ready.
+  Therefore, dispatch the building of the ACPI tables.
+
+  @param  [in]  Event     The Event that is signalled.
+  @param  [in]  Context   The Context information.
+
+  @retval None
+**/
+VOID
+EFIAPI
+AcpiTableProtocolReady (
+  IN  EFI_EVENT  Event,
+  IN  VOID       *Context
+  );
+
+/** SMBIOS table Protocol ready event handler.
+
+  This event notification indicates that the SMBIOS protocol is ready.
+  Therefore, dispatch the building of the SMBIOS tables.
+
+  @param  [in]  Event     The Event that is signalled.
+  @param  [in]  Context   The Context information.
+
+  @retval None
+**/
+VOID
+EFIAPI
+SmbiosProtocolReady (
+  IN  EFI_EVENT  Event,
+  IN  VOID       *Context
+  );
+
+/** Dynamic Hii Forms Process function.
+
+  Dispatch the generation of HII Forms by getting
+  information from the Configuration Manager.
+
+**/
+VOID
+EFIAPI
+DynamicHiiFormsProcess (
+  VOID
+  );

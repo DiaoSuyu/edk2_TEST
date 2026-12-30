@@ -7,8 +7,7 @@
 
 **/
 
-#ifndef __EFI_PXEBC_DHCP6_H__
-#define __EFI_PXEBC_DHCP6_H__
+#pragma once
 
 #define PXEBC_DHCP6_OPTION_MAX_NUM     16
 #define PXEBC_DHCP6_OPTION_MAX_SIZE    312
@@ -263,6 +262,7 @@ PxeBcSetIp6Address (
   @param[in]  Dhcp6             The pointer to EFI_DHCP6_PROTOCOL.
 
   @retval EFI_SUCCESS           The S.A.R.R. process successfully finished.
+  @retval EFI_DEVICE_ERROR      DHCPv6 did not return a bound IA.
   @retval Others                Failed to finish the S.A.R.R. process.
 
 **/
@@ -271,5 +271,3 @@ PxeBcDhcp6Sarr (
   IN PXEBC_PRIVATE_DATA  *Private,
   IN EFI_DHCP6_PROTOCOL  *Dhcp6
   );
-
-#endif

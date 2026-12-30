@@ -7,8 +7,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef __EFI_HTTP_BOOT_HTTP_H__
-#define __EFI_HTTP_BOOT_HTTP_H__
+#pragma once
 
 #define HTTP_BOOT_BLOCK_SIZE                   32000
 #define HTTP_USER_AGENT_EFI_HTTP_BOOT          "UefiHttpBoot/1.0"
@@ -51,7 +50,7 @@ typedef struct {
   //
   // Caller provided buffer to load the file in.
   //
-  UINTN                      CopyedSize;
+  UINTN                      CopiedSize;
   UINTN                      BufferSize;
   UINT8                      *Buffer;
 
@@ -83,6 +82,21 @@ HttpBootDiscoverBootInfo (
 **/
 EFI_STATUS
 HttpBootCreateHttpIo (
+  IN     HTTP_BOOT_PRIVATE_DATA  *Private
+  );
+
+/**
+  This function establishes a connection through a proxy server
+
+  @param[in]       Private         The pointer to the driver's private data.
+
+  @retval EFI_SUCCESS              Connection successful.
+  @retval EFI_OUT_OF_RESOURCES     Could not allocate needed resources
+  @retval Others                   Unexpected error happened.
+
+**/
+EFI_STATUS
+HttpBootConnectProxy (
   IN     HTTP_BOOT_PRIVATE_DATA  *Private
   );
 
@@ -131,5 +145,3 @@ VOID
 HttpBootFreeCacheList (
   IN     HTTP_BOOT_PRIVATE_DATA  *Private
   );
-
-#endif

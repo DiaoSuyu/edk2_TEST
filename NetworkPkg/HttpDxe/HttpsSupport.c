@@ -388,7 +388,7 @@ TlsConfigCertificate (
   EFI_STATUS          Status;
   UINT8               *CACert;
   UINTN               CACertSize;
-  UINT32              Index;
+  UINTN               Index;
   EFI_SIGNATURE_LIST  *CertList;
   EFI_SIGNATURE_DATA  *Cert;
   UINTN               CertArraySizeInBytes;
@@ -560,7 +560,7 @@ FreeCACert:
 
   @param[in, out]  HttpInstance  The HTTP instance private data.
 
-  @retval EFI_SUCCESS            The prefered HTTP TLS CipherList is configured.
+  @retval EFI_SUCCESS            The preferred HTTP TLS CipherList is configured.
   @retval EFI_NOT_FOUND          Fail to get 'HttpTlsCipherList' variable.
   @retval EFI_INVALID_PARAMETER  The contents of variable are invalid.
   @retval EFI_OUT_OF_RESOURCES   Can't allocate memory resources.
@@ -656,11 +656,17 @@ TlsConfigureSession (
   //
   // TlsConfigData initialization
   //
-  HttpInstance->TlsConfigData.ConnectionEnd       = EfiTlsClient;
-  HttpInstance->TlsConfigData.VerifyMethod        = EFI_TLS_VERIFY_PEER;
-  HttpInstance->TlsConfigData.VerifyHost.Flags    = EFI_TLS_VERIFY_FLAG_NONE;
-  HttpInstance->TlsConfigData.VerifyHost.HostName = HttpInstance->RemoteHost;
-  HttpInstance->TlsConfigData.SessionState        = EfiTlsSessionNotStarted;
+  HttpInstance->TlsConfigData.ConnectionEnd    = EfiTlsClient;
+  HttpInstance->TlsConfigData.VerifyMethod     = EFI_TLS_VERIFY_PEER;
+  HttpInstance->TlsConfigData.VerifyHost.Flags = EFI_TLS_VERIFY_FLAG_NONE;
+  HttpInstance->TlsConfigData.SessionState     = EfiTlsSessionNotStarted;
+
+  if (HttpInstance->ProxyConnected) {
+    ASSERT (HttpInstance->EndPointHostName != NULL);
+    HttpInstance->TlsConfigData.VerifyHost.HostName = HttpInstance->EndPointHostName;
+  } else {
+    HttpInstance->TlsConfigData.VerifyHost.HostName = HttpInstance->RemoteHost;
+  }
 
   //
   // EfiTlsConnectionEnd,
@@ -732,7 +738,6 @@ TlsConfigureSession (
       // the caller. The failure is pushed back to TLS DXE driver if the
       // HTTP communication actually requires certificate.
       //
-      Status = EFI_SUCCESS;
     } else {
       DEBUG ((DEBUG_ERROR, "TLS Certificate Config Error!\n"));
       return Status;
@@ -813,9 +818,6 @@ TlsCommonTransmit (
       );
 
     HttpInstance->Tcp4TlsTxToken.Packet.TxData = (EFI_TCP4_TRANSMIT_DATA *)Data;
-
-    Status = EFI_DEVICE_ERROR;
-
     //
     // Transmit the packet.
     //
@@ -847,8 +849,6 @@ TlsCommonTransmit (
       );
 
     HttpInstance->Tcp6TlsTxToken.Packet.TxData = (EFI_TCP6_TRANSMIT_DATA *)Data;
-
-    Status = EFI_DEVICE_ERROR;
 
     //
     // Transmit the packet.
@@ -908,6 +908,16 @@ TlsCommonReceive (
     return EFI_INVALID_PARAMETER;
   }
 
+  if (!HttpInstance->LocalAddressIsIPv6 && (HttpInstance->Tcp4 == NULL)) {
+    ASSERT (HttpInstance->Tcp4 != NULL);
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (HttpInstance->LocalAddressIsIPv6 && (HttpInstance->Tcp6 == NULL)) {
+    ASSERT (HttpInstance->Tcp6 != NULL);
+    return EFI_INVALID_PARAMETER;
+  }
+
   FragmentCount = Packet->BlockOpNum;
   Fragment      = AllocatePool (FragmentCount * sizeof (NET_FRAGMENT));
   if (Fragment == NULL) {
@@ -923,14 +933,18 @@ TlsCommonReceive (
   if (!HttpInstance->LocalAddressIsIPv6) {
     Tcp4RxData = HttpInstance->Tcp4TlsRxToken.Packet.RxData;
     if (Tcp4RxData == NULL) {
-      return EFI_INVALID_PARAMETER;
+      ASSERT (Tcp4RxData != NULL);
+      Status = EFI_INVALID_PARAMETER;
+      goto ON_EXIT;
     }
 
     Tcp4RxData->FragmentCount = 1;
   } else {
     Tcp6RxData = HttpInstance->Tcp6TlsRxToken.Packet.RxData;
     if (Tcp6RxData == NULL) {
-      return EFI_INVALID_PARAMETER;
+      ASSERT (Tcp6RxData != NULL);
+      Status = EFI_INVALID_PARAMETER;
+      goto ON_EXIT;
     }
 
     Tcp6RxData->FragmentCount = 1;
@@ -1149,7 +1163,7 @@ ON_EXIT:
 
   if (EFI_ERROR (Status)) {
     //
-    // Free the Nbufs in this NbufList and the NbufList itself.
+    // Free the network buffers in this list and the NbufList itself.
     //
     FreeNbufList (NbufList);
   }
@@ -1250,9 +1264,16 @@ TlsConnectSession (
   // Transmit ClientHello
   //
   PacketOut = NetbufAlloc ((UINT32)BufferOutSize);
-  DataOut   = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
+
+  if (PacketOut == NULL) {
+    FreePool (BufferOut);
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  DataOut = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
   if (DataOut == NULL) {
     FreePool (BufferOut);
+    NetbufFree (PacketOut);
     return EFI_OUT_OF_RESOURCES;
   }
 
@@ -1336,9 +1357,16 @@ TlsConnectSession (
       // Transmit the response packet.
       //
       PacketOut = NetbufAlloc ((UINT32)BufferOutSize);
-      DataOut   = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
+
+      if (PacketOut == NULL) {
+        FreePool (BufferOut);
+        return EFI_OUT_OF_RESOURCES;
+      }
+
+      DataOut = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
       if (DataOut == NULL) {
         FreePool (BufferOut);
+        NetbufFree (PacketOut);
         return EFI_OUT_OF_RESOURCES;
       }
 
@@ -1435,7 +1463,6 @@ TlsCloseSession (
   NET_BUF  *PacketOut;
   UINT8    *DataOut;
 
-  Status    = EFI_SUCCESS;
   BufferOut = NULL;
   PacketOut = NULL;
   DataOut   = NULL;
@@ -1493,9 +1520,16 @@ TlsCloseSession (
   }
 
   PacketOut = NetbufAlloc ((UINT32)BufferOutSize);
-  DataOut   = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
+
+  if (PacketOut == NULL) {
+    FreePool (BufferOut);
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  DataOut = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
   if (DataOut == NULL) {
     FreePool (BufferOut);
+    NetbufFree (PacketOut);
     return EFI_OUT_OF_RESOURCES;
   }
 
@@ -1551,7 +1585,6 @@ TlsProcessMessage (
   EFI_TLS_FRAGMENT_DATA  *OriginalFragmentTable;
   UINTN                  Index;
 
-  Status                = EFI_SUCCESS;
   Buffer                = NULL;
   BufferSize            = 0;
   BytesCopied           = 0;
@@ -1681,7 +1714,6 @@ HttpsReceive (
   UINT8              *GetSessionDataBuffer;
   UINTN              GetSessionDataBufferSize;
 
-  Status                   = EFI_SUCCESS;
   Pdu                      = NULL;
   BufferIn                 = NULL;
   BufferInSize             = 0;
@@ -1781,9 +1813,16 @@ HttpsReceive (
 
         if (BufferOutSize != 0) {
           PacketOut = NetbufAlloc ((UINT32)BufferOutSize);
-          DataOut   = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
+
+          if (PacketOut == NULL) {
+            FreePool (BufferOut);
+            return EFI_OUT_OF_RESOURCES;
+          }
+
+          DataOut = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
           if (DataOut == NULL) {
             FreePool (BufferOut);
+            NetbufFree (PacketOut);
             return EFI_OUT_OF_RESOURCES;
           }
 
@@ -1814,6 +1853,11 @@ HttpsReceive (
     BufferInSize = ((TLS_RECORD_HEADER *)(TempFragment.Bulk))->Length;
     BufferIn     = AllocateZeroPool (BufferInSize);
     if (BufferIn == NULL) {
+      if (TempFragment.Bulk != NULL) {
+        FreePool (TempFragment.Bulk);
+        TempFragment.Bulk = NULL;
+      }
+
       Status = EFI_OUT_OF_RESOURCES;
       return Status;
     }
@@ -1873,15 +1917,27 @@ HttpsReceive (
 
     if (BufferOutSize != 0) {
       PacketOut = NetbufAlloc ((UINT32)BufferOutSize);
-      DataOut   = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
+
+      if (PacketOut == NULL) {
+        FreePool (BufferOut);
+        return EFI_OUT_OF_RESOURCES;
+      }
+
+      DataOut = NetbufAllocSpace (PacketOut, (UINT32)BufferOutSize, NET_BUF_TAIL);
       if (DataOut == NULL) {
         FreePool (BufferOut);
+        NetbufFree (PacketOut);
         return EFI_OUT_OF_RESOURCES;
       }
 
       CopyMem (DataOut, BufferOut, BufferOutSize);
 
       Status = TlsCommonTransmit (HttpInstance, PacketOut);
+      if (EFI_ERROR (Status)) {
+        NetbufFree (PacketOut);
+        FreePool (BufferOut);
+        return Status;
+      }
 
       NetbufFree (PacketOut);
     }

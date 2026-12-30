@@ -20,6 +20,7 @@ Copyright (c) 2006 - 2020, Intel Corporation. All rights reserved.<BR>
 (C) Copyright 2015-2018 Hewlett Packard Enterprise Development LP<BR>
 Copyright (c) Microsoft Corporation.<BR>
 Copyright (c) 2022, ARM Limited. All rights reserved.<BR>
+Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.<BR>
 
 SPDX-License-Identifier: BSD-2-Clause-Patent
 
@@ -818,6 +819,7 @@ Done:
     Status = DoneStatus;
   }
 
+  DEBUG ((DEBUG_INFO, "[Variable]: Completed Reclaim process with Status = %r.\n", Status));
   return Status;
 }
 
@@ -1549,39 +1551,40 @@ AutoUpdateLangVariable (
         // Get the corresponding ISO639 language tag according to RFC4646 language tag.
         //
         BestLang = GetLangFromSupportedLangCodes (mVariableModuleGlobal->LangCodes, Index, TRUE);
+        if (BestLang != NULL) {
+          //
+          // Check the variable space for both Lang and PlatformLang variable.
+          //
+          VariableEntry[0].VariableSize = ISO_639_2_ENTRY_SIZE + 1;
+          VariableEntry[0].Guid         = &gEfiGlobalVariableGuid;
+          VariableEntry[0].Name         = EFI_LANG_VARIABLE_NAME;
 
-        //
-        // Check the variable space for both Lang and PlatformLang variable.
-        //
-        VariableEntry[0].VariableSize = ISO_639_2_ENTRY_SIZE + 1;
-        VariableEntry[0].Guid         = &gEfiGlobalVariableGuid;
-        VariableEntry[0].Name         = EFI_LANG_VARIABLE_NAME;
+          VariableEntry[1].VariableSize = AsciiStrSize (BestPlatformLang);
+          VariableEntry[1].Guid         = &gEfiGlobalVariableGuid;
+          VariableEntry[1].Name         = EFI_PLATFORM_LANG_VARIABLE_NAME;
+          if (!CheckRemainingSpaceForConsistency (VARIABLE_ATTRIBUTE_NV_BS_RT, &VariableEntry[0], &VariableEntry[1], NULL)) {
+            //
+            // No enough variable space to set both Lang and PlatformLang successfully.
+            //
+            Status = EFI_OUT_OF_RESOURCES;
+          } else {
+            //
+            // Successfully convert PlatformLang to Lang, and set the BestLang value into Lang variable simultaneously.
+            //
+            FindVariable (EFI_LANG_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Variable, &mVariableModuleGlobal->VariableGlobal, FALSE);
 
-        VariableEntry[1].VariableSize = AsciiStrSize (BestPlatformLang);
-        VariableEntry[1].Guid         = &gEfiGlobalVariableGuid;
-        VariableEntry[1].Name         = EFI_PLATFORM_LANG_VARIABLE_NAME;
-        if (!CheckRemainingSpaceForConsistency (VARIABLE_ATTRIBUTE_NV_BS_RT, &VariableEntry[0], &VariableEntry[1], NULL)) {
-          //
-          // No enough variable space to set both Lang and PlatformLang successfully.
-          //
-          Status = EFI_OUT_OF_RESOURCES;
-        } else {
-          //
-          // Successfully convert PlatformLang to Lang, and set the BestLang value into Lang variable simultaneously.
-          //
-          FindVariable (EFI_LANG_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Variable, &mVariableModuleGlobal->VariableGlobal, FALSE);
-
-          Status = UpdateVariable (
-                     EFI_LANG_VARIABLE_NAME,
-                     &gEfiGlobalVariableGuid,
-                     BestLang,
-                     ISO_639_2_ENTRY_SIZE + 1,
-                     Attributes,
-                     0,
-                     0,
-                     &Variable,
-                     NULL
-                     );
+            Status = UpdateVariable (
+                       EFI_LANG_VARIABLE_NAME,
+                       &gEfiGlobalVariableGuid,
+                       BestLang,
+                       ISO_639_2_ENTRY_SIZE + 1,
+                       Attributes,
+                       0,
+                       0,
+                       &Variable,
+                       NULL
+                       );
+          }
         }
 
         DEBUG ((DEBUG_INFO, "Variable Driver Auto Update PlatformLang, PlatformLang:%a, Lang:%a Status: %r\n", BestPlatformLang, BestLang, Status));
@@ -1606,39 +1609,40 @@ AutoUpdateLangVariable (
         // Get the corresponding RFC4646 language tag according to ISO639 language tag.
         //
         BestPlatformLang = GetLangFromSupportedLangCodes (mVariableModuleGlobal->PlatformLangCodes, Index, FALSE);
+        if (BestPlatformLang != NULL) {
+          //
+          // Check the variable space for both PlatformLang and Lang variable.
+          //
+          VariableEntry[0].VariableSize = AsciiStrSize (BestPlatformLang);
+          VariableEntry[0].Guid         = &gEfiGlobalVariableGuid;
+          VariableEntry[0].Name         = EFI_PLATFORM_LANG_VARIABLE_NAME;
 
-        //
-        // Check the variable space for both PlatformLang and Lang variable.
-        //
-        VariableEntry[0].VariableSize = AsciiStrSize (BestPlatformLang);
-        VariableEntry[0].Guid         = &gEfiGlobalVariableGuid;
-        VariableEntry[0].Name         = EFI_PLATFORM_LANG_VARIABLE_NAME;
+          VariableEntry[1].VariableSize = ISO_639_2_ENTRY_SIZE + 1;
+          VariableEntry[1].Guid         = &gEfiGlobalVariableGuid;
+          VariableEntry[1].Name         = EFI_LANG_VARIABLE_NAME;
+          if (!CheckRemainingSpaceForConsistency (VARIABLE_ATTRIBUTE_NV_BS_RT, &VariableEntry[0], &VariableEntry[1], NULL)) {
+            //
+            // No enough variable space to set both PlatformLang and Lang successfully.
+            //
+            Status = EFI_OUT_OF_RESOURCES;
+          } else {
+            //
+            // Successfully convert Lang to PlatformLang, and set the BestPlatformLang value into PlatformLang variable simultaneously.
+            //
+            FindVariable (EFI_PLATFORM_LANG_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Variable, &mVariableModuleGlobal->VariableGlobal, FALSE);
 
-        VariableEntry[1].VariableSize = ISO_639_2_ENTRY_SIZE + 1;
-        VariableEntry[1].Guid         = &gEfiGlobalVariableGuid;
-        VariableEntry[1].Name         = EFI_LANG_VARIABLE_NAME;
-        if (!CheckRemainingSpaceForConsistency (VARIABLE_ATTRIBUTE_NV_BS_RT, &VariableEntry[0], &VariableEntry[1], NULL)) {
-          //
-          // No enough variable space to set both PlatformLang and Lang successfully.
-          //
-          Status = EFI_OUT_OF_RESOURCES;
-        } else {
-          //
-          // Successfully convert Lang to PlatformLang, and set the BestPlatformLang value into PlatformLang variable simultaneously.
-          //
-          FindVariable (EFI_PLATFORM_LANG_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Variable, &mVariableModuleGlobal->VariableGlobal, FALSE);
-
-          Status = UpdateVariable (
-                     EFI_PLATFORM_LANG_VARIABLE_NAME,
-                     &gEfiGlobalVariableGuid,
-                     BestPlatformLang,
-                     AsciiStrSize (BestPlatformLang),
-                     Attributes,
-                     0,
-                     0,
-                     &Variable,
-                     NULL
-                     );
+            Status = UpdateVariable (
+                       EFI_PLATFORM_LANG_VARIABLE_NAME,
+                       &gEfiGlobalVariableGuid,
+                       BestPlatformLang,
+                       AsciiStrSize (BestPlatformLang),
+                       Attributes,
+                       0,
+                       0,
+                       &Variable,
+                       NULL
+                       );
+          }
         }
 
         DEBUG ((DEBUG_INFO, "Variable Driver Auto Update Lang, Lang:%a, PlatformLang:%a Status: %r\n", BestLang, BestPlatformLang, Status));
@@ -3695,6 +3699,9 @@ GetHobVariableStore (
 /**
   Initializes variable store area for non-volatile and volatile variable.
 
+  On any failure, the caller must invoke VariableCommonUninitialize() to
+  release resources that may have been partially allocated.
+
   @retval EFI_SUCCESS           Function successfully executed.
   @retval EFI_OUT_OF_RESOURCES  Fail to allocate enough memory resource.
 
@@ -3724,7 +3731,6 @@ VariableCommonInitialize (
   //
   Status = InitNonVolatileVariableStore ();
   if (EFI_ERROR (Status)) {
-    FreePool (mVariableModuleGlobal);
     return Status;
   }
 
@@ -3750,11 +3756,6 @@ VariableCommonInitialize (
   //
   Status = GetHobVariableStore (VariableGuid);
   if (EFI_ERROR (Status)) {
-    if (mNvFvHeaderCache != NULL) {
-      FreePool (mNvFvHeaderCache);
-    }
-
-    FreePool (mVariableModuleGlobal);
     return Status;
   }
 
@@ -3769,15 +3770,6 @@ VariableCommonInitialize (
   mVariableModuleGlobal->ScratchBufferSize = ScratchSize;
   VolatileVariableStore                    = AllocateRuntimePool (PcdGet32 (PcdVariableStoreSize) + ScratchSize);
   if (VolatileVariableStore == NULL) {
-    if (mVariableModuleGlobal->VariableGlobal.HobVariableBase != 0) {
-      FreePool ((VOID *)(UINTN)mVariableModuleGlobal->VariableGlobal.HobVariableBase);
-    }
-
-    if (mNvFvHeaderCache != NULL) {
-      FreePool (mNvFvHeaderCache);
-    }
-
-    FreePool (mVariableModuleGlobal);
     return EFI_OUT_OF_RESOURCES;
   }
 
@@ -3797,6 +3789,47 @@ VariableCommonInitialize (
   VolatileVariableStore->Reserved1 = 0;
 
   return EFI_SUCCESS;
+}
+
+/**
+  Uninitialize variable store area, freeing all resources allocated by
+  VariableCommonInitialize().
+
+**/
+VOID
+VariableCommonUninitialize (
+  VOID
+  )
+{
+  if (mVariableModuleGlobal != NULL) {
+    if (mVariableModuleGlobal->VariableGlobal.HobVariableBase != 0) {
+      FreePool ((VOID *)(UINTN)mVariableModuleGlobal->VariableGlobal.HobVariableBase);
+      mVariableModuleGlobal->VariableGlobal.HobVariableBase = 0;
+    }
+
+    if (mVariableModuleGlobal->VariableGlobal.VolatileVariableBase != 0) {
+      FreePool ((VOID *)(UINTN)mVariableModuleGlobal->VariableGlobal.VolatileVariableBase);
+    }
+
+    FreePool (mVariableModuleGlobal);
+    mVariableModuleGlobal = NULL;
+  }
+
+  if (mNvFvHeaderCache != NULL) {
+    //
+    // In real NV mode, mNvVariableCache points into the same allocation as mNvFvHeaderCache.
+    //
+    ASSERT ((UINTN)mNvVariableCache == (UINTN)mNvFvHeaderCache + mNvFvHeaderCache->HeaderLength);
+    FreePool (mNvFvHeaderCache);
+    mNvFvHeaderCache = NULL;
+    mNvVariableCache = NULL;
+  } else if ((mNvVariableCache != NULL) && (PcdGet64 (PcdEmuVariableNvStoreReserved) == 0)) {
+    //
+    // In emulated NV mode without a pre-reserved store, mNvVariableCache is a dynamic allocation.
+    //
+    FreePool (mNvVariableCache);
+    mNvVariableCache = NULL;
+  }
 }
 
 /**

@@ -30,7 +30,10 @@ PxeInit (
   VOID                *Addr;
   EFI_STATUS          Status;
 
-  Status = EFI_SUCCESS;
+  if (Snp->Cdb == NULL) {
+    DEBUG ((DEBUG_ERROR, "%a: Snp->Cdb is NULL\n", __func__));
+    return EFI_DEVICE_ERROR;
+  }
 
   Cpb = Snp->Cpb;
   if (Snp->TxRxBufferSize != 0) {
@@ -76,41 +79,41 @@ PxeInit (
 
   Cpb->LoopBackMode = LOOPBACK_NORMAL;
 
-  Snp->Cdb.OpCode  = PXE_OPCODE_INITIALIZE;
-  Snp->Cdb.OpFlags = CableDetectFlag;
+  Snp->Cdb->OpCode  = PXE_OPCODE_INITIALIZE;
+  Snp->Cdb->OpFlags = CableDetectFlag;
 
-  Snp->Cdb.CPBsize = (UINT16)sizeof (PXE_CPB_INITIALIZE);
-  Snp->Cdb.DBsize  = (UINT16)sizeof (PXE_DB_INITIALIZE);
+  Snp->Cdb->CPBsize = (UINT16)sizeof (PXE_CPB_INITIALIZE);
+  Snp->Cdb->DBsize  = (UINT16)sizeof (PXE_DB_INITIALIZE);
 
-  Snp->Cdb.CPBaddr = (UINT64)(UINTN)Snp->Cpb;
-  Snp->Cdb.DBaddr  = (UINT64)(UINTN)Snp->Db;
+  Snp->Cdb->CPBaddr = (UINT64)(UINTN)Snp->Cpb;
+  Snp->Cdb->DBaddr  = (UINT64)(UINTN)Snp->Db;
 
-  Snp->Cdb.StatCode  = PXE_STATCODE_INITIALIZE;
-  Snp->Cdb.StatFlags = PXE_STATFLAGS_INITIALIZE;
-  Snp->Cdb.IFnum     = Snp->IfNum;
-  Snp->Cdb.Control   = PXE_CONTROL_LAST_CDB_IN_LIST;
+  Snp->Cdb->StatCode  = PXE_STATCODE_INITIALIZE;
+  Snp->Cdb->StatFlags = PXE_STATFLAGS_INITIALIZE;
+  Snp->Cdb->IFnum     = Snp->IfNum;
+  Snp->Cdb->Control   = PXE_CONTROL_LAST_CDB_IN_LIST;
 
   DEBUG ((DEBUG_NET, "\nSnp->undi.initialize()  "));
 
-  (*Snp->IssueUndi32Command)((UINT64)(UINTN)&Snp->Cdb);
+  (*Snp->IssueUndi32Command)((UINT64)(UINTN)Snp->Cdb);
 
   //
   // There are two fields need to be checked here:
-  // First is the upper two bits (14 & 15) in the CDB.StatFlags field. Until these bits change to report
+  // First is the upper two bits (14 & 15) in the Cdb->StatFlags field. Until these bits change to report
   // PXE_STATFLAGS_COMMAND_COMPLETE or PXE_STATFLAGS_COMMAND_FAILED, the command has not been executed by the UNDI.
-  // Second is the CDB.StatCode field. After command execution completes, either successfully or not,
-  // the CDB.StatCode field contains the result of the command execution.
+  // Second is the Cdb->StatCode field. After command execution completes, either successfully or not,
+  // the Cdb->StatCode field contains the result of the command execution.
   //
-  if ((((Snp->Cdb.StatFlags) & PXE_STATFLAGS_STATUS_MASK) == PXE_STATFLAGS_COMMAND_COMPLETE) &&
-      (Snp->Cdb.StatCode == PXE_STATCODE_SUCCESS))
+  if ((((Snp->Cdb->StatFlags) & PXE_STATFLAGS_STATUS_MASK) == PXE_STATFLAGS_COMMAND_COMPLETE) &&
+      (Snp->Cdb->StatCode == PXE_STATCODE_SUCCESS))
   {
     //
-    // If cable detect feature is enabled in CDB.OpFlags, check the CDB.StatFlags to see if there is an
+    // If cable detect feature is enabled in Cdb->OpFlags, check the Cdb->StatFlags to see if there is an
     // active connection to this network device. If the no media StatFlag is set, the UNDI and network
     // device are still initialized.
     //
     if (CableDetectFlag == PXE_OPFLAGS_INITIALIZE_DETECT_CABLE) {
-      if (((Snp->Cdb.StatFlags) & PXE_STATFLAGS_INITIALIZED_NO_MEDIA) != PXE_STATFLAGS_INITIALIZED_NO_MEDIA) {
+      if (((Snp->Cdb->StatFlags) & PXE_STATFLAGS_INITIALIZED_NO_MEDIA) != PXE_STATFLAGS_INITIALIZED_NO_MEDIA) {
         Snp->Mode.MediaPresent = TRUE;
       } else {
         Snp->Mode.MediaPresent = FALSE;
@@ -123,8 +126,8 @@ PxeInit (
     DEBUG (
       (DEBUG_WARN,
        "\nSnp->undi.initialize()  %xh:%xh\n",
-       Snp->Cdb.StatFlags,
-       Snp->Cdb.StatCode)
+       Snp->Cdb->StatFlags,
+       Snp->Cdb->StatCode)
       );
 
     if (Snp->TxRxBuffer != NULL) {
@@ -151,7 +154,8 @@ PxeInit (
   This function allocates the transmit and receive buffers required by the network
   interface. If this allocation fails, then EFI_OUT_OF_RESOURCES is returned.
   If the allocation succeeds and the network interface is successfully initialized,
-  then EFI_SUCCESS will be returned.
+  then EFI_SUCCESS will be returned. If initialization is successful, this
+  function signals gSnpNetworkInitializedEventGuid.
 
   @param This               A pointer to the EFI_SIMPLE_NETWORK_PROTOCOL instance.
 
@@ -185,8 +189,10 @@ SnpUndi32Initialize (
   )
 {
   EFI_STATUS  EfiStatus;
+  EFI_STATUS  StnAddrStatus;
   SNP_DRIVER  *Snp;
   EFI_TPL     OldTpl;
+  EFI_STATUS  EventStatus;
 
   if (This == NULL) {
     return EFI_INVALID_PARAMETER;
@@ -250,6 +256,11 @@ SnpUndi32Initialize (
   //
   if (Snp->CableDetectSupported) {
     if (PxeInit (Snp, PXE_OPFLAGS_INITIALIZE_DETECT_CABLE) == EFI_SUCCESS) {
+      StnAddrStatus = PxeGetStnAddr (Snp);
+      if (EFI_ERROR (StnAddrStatus)) {
+        DEBUG ((DEBUG_WARN, "%a: failed to refresh station address (%r)\n", __func__, StnAddrStatus));
+      }
+
       goto ON_EXIT;
     }
   }
@@ -270,8 +281,17 @@ SnpUndi32Initialize (
     PxeGetStatus (Snp, NULL, FALSE);
   }
 
+  StnAddrStatus = PxeGetStnAddr (Snp);
+  if (EFI_ERROR (StnAddrStatus)) {
+    DEBUG ((DEBUG_WARN, "%a: failed to refresh station address (%r)\n", __func__, StnAddrStatus));
+  }
+
 ON_EXIT:
   gBS->RestoreTPL (OldTpl);
+  if (!EFI_ERROR (EfiStatus)) {
+    EventStatus = EfiNamedEventSignal (&gSnpNetworkInitializedEventGuid);
+    ASSERT_EFI_ERROR (EventStatus);
+  }
 
   return EfiStatus;
 }

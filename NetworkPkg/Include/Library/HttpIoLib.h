@@ -6,8 +6,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 **/
 
-#ifndef HTTP_IO_LIB_H_
-#define HTTP_IO_LIB_H_
+#pragma once
 
 #include <IndustryStandard/Http11.h>
 
@@ -287,7 +286,7 @@ HttpIoGetContentLength (
   @param[in]   HttpIo           The HttpIo wrapping the HTTP service.
   @param[in]   HeaderCount      Number of headers in Headers.
   @param[in]   Headers          Array containing list of HTTP headers.
-  @param[out]  ChunkListHead    A pointer to receivce list head of chunked data.
+  @param[out]  ChunkListHead    A pointer to receive list head of chunked data.
                                 Caller has to release memory of ChunkListHead
                                 and all list entries.
   @param[out]  ContentLength    Total content length
@@ -325,5 +324,3 @@ HttpIoSendChunkedTransfer (
   IN  HTTP_IO_SEND_CHUNK_PROCESS  *SendChunkProcess,
   IN  EFI_HTTP_MESSAGE            *RequestMessage
   );
-
-#endif
